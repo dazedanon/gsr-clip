@@ -4,7 +4,7 @@ const $ = (s) => document.querySelector(s);
 const video = $("#video");
 const timeline = $("#timeline");
 
-let cfg = { highlight_pre: 10, highlight_post: 2, presets: [{ id: "copy", label: "Lossless", target_mb: null }] };
+let cfg = { highlight_pre: 10, highlight_post: 2 };
 let current = null;        // current session
 let dur = 0;               // video duration
 let inPoint = 0;
@@ -44,13 +44,7 @@ function liveSeek(t) {
 // ---------- sessions ----------
 async function loadConfig() {
   try { cfg = await (await fetch("/api/config")).json(); } catch (e) {}
-  const sel = $("#preset");
-  sel.innerHTML = "";
-  cfg.presets.forEach((p) => {
-    const o = document.createElement("option");
-    o.value = p.id; o.textContent = p.label; sel.appendChild(o);
-  });
-  sel.addEventListener("change", updateEstimate);
+  $("#target-mb").addEventListener("input", updateEstimate);
 }
 
 async function loadSessions() {
@@ -145,13 +139,20 @@ function render() {
   updateEstimate();
 }
 
+function exportTargetMb() {
+  const raw = $("#target-mb").value.trim();
+  if (!raw) return null;
+  const n = parseFloat(raw);
+  return Number.isFinite(n) && n > 0 ? n : NaN;
+}
+
 function updateEstimate() {
   const sel = Math.max(0, outPoint - inPoint);
-  const preset = $("#preset").value;
-  const p = cfg.presets.find((x) => x.id === preset);
+  const target = exportTargetMb();
   let est;
-  if (p && p.target_mb != null) est = `~${p.target_mb} MB`;
-  else if (current && dur) est = `~${fmtSize((current.size / dur) * sel)}`;
+  if (Number.isNaN(target)) est = "invalid size";
+  else if (target != null) est = `~${target} MB`;
+  else if (current && dur) est = `~${fmtSize((current.size / dur) * sel)} lossless`;
   else est = "";
   $("#est").textContent = est ? `${est}` : "";
 }
@@ -211,12 +212,18 @@ $("#export").addEventListener("click", doExport);
 async function doExport() {
   if (!current) return;
   if (outPoint <= inPoint) { setStatus("Out must be after In.", "err"); return; }
-  const preset = $("#preset").value;
+  const target_mb = exportTargetMb();
+  if (Number.isNaN(target_mb)) {
+    setStatus("Enter a positive target size in MB, or leave blank for lossless.", "err");
+    return;
+  }
   setStatus("Exporting\u2026", "busy");
+  const body = { file: current.name, start: inPoint, end: outPoint, label: lastLabel || undefined };
+  if (target_mb != null) body.target_mb = target_mb;
   const res = await fetch("/api/trim", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ file: current.name, start: inPoint, end: outPoint, preset, label: lastLabel || undefined }),
+    body: JSON.stringify(body),
   });
   const data = await res.json();
   if (data.ok) setStatus(`Exported <b>${escapeHtml(data.name)}</b> \u2192 clips/`, "ok");

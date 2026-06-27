@@ -128,7 +128,7 @@ exports lossless clips (ffmpeg `-c copy`) to `~/Videos/GSRClip/clips/`:
 - click a marker to snap the selection to the **10s before** the press (the reaction window)
 - drag the **In/Out handles** on the timeline — the video scrubs to that frame live so you can see exactly where to cut
 - set In/Out from the playhead with keys `i` / `o`, export with `e`
-- choose a **share preset** (Lossless, or re-encode to 10/25/50 MB for Discord) before **Export clip**
+- leave **Max size (MB)** blank for a lossless export, or enter a target (e.g. `25`, `450`) to re-encode before **Export clip**
 
 ### Storage cap
 

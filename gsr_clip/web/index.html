@@ -45,8 +45,9 @@
         <button id="set-in" title="Set In to playhead (i)">Set In</button>
         <button id="set-out" title="Set Out to playhead (o)">Set Out</button>
         <span class="sep"></span>
-        <label class="field">Export
-          <select id="preset"></select>
+        <label class="field" title="Leave blank for lossless. Re-encodes to fit the cap (adjusts bitrate/resolution, not FPS).">
+          Max size (MB)
+          <input type="number" id="target-mb" min="1" max="4096" step="1" placeholder="lossless" />
         </label>
         <button id="export" class="primary" title="Export selection (e)">Export clip</button>
         <span id="est" class="field est"></span>

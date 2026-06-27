@@ -43,9 +43,9 @@ def transcode_clip(
 ) -> tuple[bool, str]:
     """Re-encode ``src[start:end]`` to roughly ``target_mb`` megabytes (h264/aac).
 
-    Used for share presets (e.g. Discord size caps). Single-pass with a capped
-    max bitrate; drops to 720p when the bitrate budget gets tight so quality
-    stays reasonable.
+    Used for size-capped exports (e.g. Discord upload limits). Single-pass with a
+    capped max bitrate; drops to 720p when the bitrate budget gets tight. FPS
+    and frame count are unchanged — only bitrate and resolution are adjusted.
     """
     if shutil.which("ffmpeg") is None:
         return False, "ffmpeg not found"

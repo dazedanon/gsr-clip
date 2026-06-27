@@ -24,14 +24,7 @@ from .trim import transcode_clip, trim_clip
 
 log = logging.getLogger("gsr-clip.viewer")
 
-# Share/export presets. "copy" = lossless; others are target sizes in MB.
-PRESETS = [
-    {"id": "copy", "label": "Lossless (copy)", "target_mb": None},
-    {"id": "10", "label": "10 MB (Discord)", "target_mb": 10},
-    {"id": "25", "label": "25 MB (Discord)", "target_mb": 25},
-    {"id": "50", "label": "50 MB (Discord Nitro)", "target_mb": 50},
-]
-_PRESET_MB = {p["id"]: p["target_mb"] for p in PRESETS}
+# Share/export: lossless stream-copy, or re-encode to a custom target size (MB).
 
 WEB_DIR = Path(__file__).parent / "web"
 RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
@@ -131,7 +124,6 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "highlight_pre": self.cfg.trim.highlight_pre,
                     "highlight_post": self.cfg.trim.highlight_post,
-                    "presets": PRESETS,
                 }
             )
         elif route == "/api/sessions":
@@ -194,8 +186,15 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, TypeError, ValueError):
             self._send_json({"ok": False, "error": "invalid start/end"}, 400)
             return
-        preset = str(payload.get("preset", "copy"))
-        target_mb = _PRESET_MB.get(preset)
+        target_mb = payload.get("target_mb")
+        if target_mb is not None:
+            try:
+                target_mb = float(target_mb)
+                if target_mb <= 0:
+                    raise ValueError
+            except (TypeError, ValueError):
+                self._send_json({"ok": False, "error": "invalid target_mb"}, 400)
+                return
         clips_dir = self.cfg.paths.sessions_path.parent / "clips"
         label = payload.get("label") or f"{int(start)}-{int(end)}"
         safe_label = re.sub(r"[^A-Za-z0-9_-]+", "-", str(label)).strip("-") or "clip"
@@ -210,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             ok, msg = transcode_clip(src, start, end, out, float(target_mb))
         if ok:
-            log.info("exported clip %s (preset=%s)", out, preset)
+            log.info("exported clip %s (target_mb=%s)", out, target_mb)
             # Keep total usage under the cap; the just-made clip is protected by
             # the keep-recent window in storage.enforce_limit.
             try:

@@ -200,7 +200,7 @@ button {
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); color: #08111d; border-color: var(--accent); font-weight: 600; }
 
-select {
+select, input[type="number"] {
   background: var(--panel-2);
   color: var(--text);
   border: 1px solid var(--border);
@@ -208,6 +208,14 @@ select {
   padding: 6px 8px;
   font: inherit;
 }
+input[type="number"] { width: 5.5em; }
+input[type="number"]::placeholder { color: var(--muted); }
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 
 .status { font-size: 13px; margin-left: auto; }
 .status.ok { color: var(--ok); }
