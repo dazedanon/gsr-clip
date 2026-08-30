@@ -118,7 +118,9 @@ class GSRProcess:
             argv,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            # Keep recorder failures in the terminal/systemd journal. Discarding
+            # stderr made unexpected encoder exits impossible to diagnose.
+            stderr=None,
             start_new_session=True,
         )
         # Give it a moment to fail fast (bad portal, etc.).
@@ -134,6 +136,10 @@ class GSRProcess:
 
     def is_alive(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
+
+    @property
+    def returncode(self) -> int | None:
+        return self._proc.poll() if self._proc is not None else None
 
     def _send(self, sig: int) -> None:
         if not self.is_alive():

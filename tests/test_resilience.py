@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+from gsr_clip import storage
+from gsr_clip.config import Config
+from gsr_clip.daemon import Daemon
+from gsr_clip.highlights import SessionRecord
+
+
+class FakeGSR:
+    def __init__(self, alive: bool, fail_toggle: bool = False) -> None:
+        self.alive = alive
+        self.fail_toggle = fail_toggle
+        self.pid = 1234 if alive else None
+        self.returncode = None if alive else 1
+        self.toggles = 0
+        self.starts = 0
+
+    def is_alive(self) -> bool:
+        return self.alive
+
+    def toggle_session(self) -> None:
+        if not self.alive or self.fail_toggle:
+            self.alive = False
+            raise RuntimeError("dead recorder")
+        self.toggles += 1
+
+    def start(self) -> None:
+        self.starts += 1
+        self.alive = True
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self.alive = False
+
+
+def active_record(pid: int = 4242) -> SessionRecord:
+    return SessionRecord(
+        game="Test Game",
+        appid="123",
+        watched_pid=pid,
+        started_at=datetime.now().isoformat(timespec="seconds"),
+        started_monotonic=0.0,
+        planned_name="Test_Game.mp4",
+    )
+
+
+class StorageGrowthTests(unittest.TestCase):
+    def test_counts_only_growth_since_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td)
+            old = directory / "old.mp4"
+            old.write_bytes(b"old")
+            baseline = storage.video_sizes(directory)
+            old.write_bytes(b"old-more")
+            (directory / "new.mkv").write_bytes(b"new")
+            (directory / "note.txt").write_bytes(b"ignored")
+
+            self.assertEqual(storage.bytes_grown_since(directory, baseline), 8)
+
+
+class DaemonResilienceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.tmp.name})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.cfg = Config()
+        self.cfg.recording.always_on = False
+        self.cfg.paths.sessions = str(Path(self.tmp.name) / "sessions")
+        self.cfg.paths.replays = str(Path(self.tmp.name) / "replays")
+        self.cfg.ensure_dirs()
+
+    def make_daemon(self, alive: bool) -> Daemon:
+        daemon = Daemon(self.cfg)
+        daemon.gsr = FakeGSR(alive)  # type: ignore[assignment]
+        daemon.notify = lambda *_args: None  # type: ignore[method-assign]
+        daemon.session = active_record()
+        daemon.session_active = True
+        daemon._session_size_baseline = storage.video_sizes(self.cfg.paths.sessions_path)
+        return daemon
+
+    async def test_dead_recorder_clears_sessions_only_state(self) -> None:
+        daemon = self.make_daemon(alive=False)
+
+        await daemon._health_check()
+
+        self.assertFalse(daemon.session_active)
+        self.assertIsNone(daemon.session)
+        self.assertEqual(daemon.gsr.starts, 0)  # type: ignore[attr-defined]
+
+    async def test_size_limit_stops_and_blocks_auto_restart(self) -> None:
+        daemon = self.make_daemon(alive=True)
+        self.cfg.session.max_size_gb = 1 / (1024 ** 3)  # one byte
+        (self.cfg.paths.sessions_path / "active.mp4").write_bytes(b"over")
+
+        with patch("gsr_clip.daemon.steam_gate.pid_exists", return_value=True):
+            await daemon._health_check()
+            self.assertTrue(daemon._is_size_limited(4242, "123"))
+
+        self.assertFalse(daemon.session_active)
+        self.assertEqual(daemon.gsr.toggles, 1)  # type: ignore[attr-defined]
+        if daemon._finalize_timer:
+            daemon._finalize_timer.cancel()
+
+    async def test_exit_race_still_clears_session_state(self) -> None:
+        daemon = self.make_daemon(alive=True)
+        daemon.gsr = FakeGSR(alive=True, fail_toggle=True)  # type: ignore[assignment]
+
+        await daemon._stop_session(reason="game-exit")
+
+        self.assertFalse(daemon.session_active)
+        self.assertIsNone(daemon.session)
+        self.assertIsNone(daemon._finalizing)
+
+    async def test_size_limit_block_expires_with_game_process(self) -> None:
+        daemon = self.make_daemon(alive=True)
+        daemon._size_limited_games[4242] = "123"
+
+        with patch("gsr_clip.daemon.steam_gate.pid_exists", return_value=False):
+            self.assertFalse(daemon._is_size_limited(4242, "123"))
+
+        self.assertEqual(daemon._size_limited_games, {})

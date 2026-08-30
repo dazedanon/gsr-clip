@@ -12,6 +12,8 @@ See [`PLAN.md`](PLAN.md) for the full design.
 - **Auto-started sessions** — when a Steam game gains focus, a full session starts
   automatically and records *all* future footage; it stops when the game exits
   (not when you alt-tab away).
+- **Runaway-session guard** — stops a session at a configurable size ceiling and
+  suppresses auto-restart until that game exits.
 - **Highlight bookmarks** — tap during a session to drop timestamps into a JSON
   sidecar next to the video.
 - **Single encoder** — refuses to start if another GSR (e.g. Vice) is running.
@@ -138,6 +140,11 @@ and their sidecars are auto-deleted until back under the limit — enforced afte
 every save/export and at daemon startup. The file being recorded right now (and
 anything newer than `keep_recent_seconds`) is never deleted. `0` = unlimited.
 Run `gsr-clip prune` to enforce it manually.
+
+`session.max_size_gb` is a separate per-session ceiling (20 GiB by default).
+When reached, gsr-clip finalizes the recording and blocks automatic recording
+for that game process until it exits, preventing an accidentally idle game from
+creating a chain of oversized sessions. Double-tap F9 to deliberately resume.
 
 ### Audio (multiple outputs)
 

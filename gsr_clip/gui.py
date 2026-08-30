@@ -283,6 +283,7 @@ class MainWindow(QMainWindow):
         f.addRow("Require Steam game", self._check("session.require_steam_game", s.require_steam_game))
         f.addRow("Auto-stop when game exits", self._check("session.auto_stop_on_exit", s.auto_stop_on_exit))
         f.addRow("Stop on focus loss (alt-tab)", self._check("session.stop_on_focus_loss", s.stop_on_focus_loss))
+        f.addRow("Max session size (GB, 0=∞)", self._float("session.max_size_gb", s.max_size_gb, 0, 100000, step=5))
         f.addRow("Focus poll (s)", self._float("session.focus_poll_seconds", s.focus_poll_seconds, 0.2, 10))
         f.addRow("PID poll (s)", self._float("session.pid_poll_seconds", s.pid_poll_seconds, 0.2, 10))
         f.addRow("Debounce (s)", self._float("session.debounce_seconds", s.debounce_seconds, 0, 30))
@@ -494,7 +495,13 @@ class MainWindow(QMainWindow):
             if st:
                 parts.append(f"mode: {st.get('mode', '?')}")
                 if st.get("session_active"):
-                    parts.append(f"recording <b>{st.get('game')}</b> ({st.get('highlights', 0)} ★)")
+                    size = st.get("session_size_bytes", 0) / (1024 ** 3)
+                    limit = st.get("session_max_size_bytes", 0) / (1024 ** 3)
+                    size_text = f", {size:.1f}/{limit:g} GB" if limit else f", {size:.1f} GB"
+                    parts.append(
+                        f"recording <b>{st.get('game')}</b> "
+                        f"({st.get('highlights', 0)} ★{size_text})"
+                    )
                 else:
                     parts.append("idle")
                 if not st.get("kdotool"):

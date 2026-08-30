@@ -30,6 +30,7 @@ auto_start = true           # auto-start a session when a Steam game gains focus
 require_steam_game = true   # only auto-start when SteamAppId is present
 auto_stop_on_exit = true    # stop when the watched game PID exits
 stop_on_focus_loss = false  # alt-tab must NOT stop the session
+max_size_gb = 20.0          # stop one session at this size; 0 = unlimited
 focus_poll_seconds = 1.0
 pid_poll_seconds = 2.0
 debounce_seconds = 3.0

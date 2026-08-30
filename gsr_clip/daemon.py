@@ -44,6 +44,10 @@ class Daemon:
         self._finalizing: tuple[SessionRecord, str] | None = None
         self._finalize_timer: asyncio.TimerHandle | None = None
         self._last_stop_monotonic = 0.0
+        self._session_size_baseline: dict[Path, int] = {}
+        # Sessions stopped by the size guard must not auto-start again while the
+        # same forgotten game is still running. A manual start clears its block.
+        self._size_limited_games: dict[int, str | None] = {}
         self._tasks: list[asyncio.Task] = []
         self._server: asyncio.AbstractServer | None = None
         self._stopping = False
@@ -220,6 +224,8 @@ class Daemon:
         ok, appid = steam_gate.is_steam_game(pid)
         if not ok:
             return
+        if self._is_size_limited(pid, appid):
+            return
         async with self._lock:
             if self.session_active:  # re-check under lock
                 return
@@ -240,6 +246,7 @@ class Daemon:
                 return
         else:
             _, appid = steam_gate.is_steam_game(pid)
+        self._clear_size_limit_block(pid, appid)
         await self._start_session(pid, appid, manual=True)
 
     async def _start_session(self, pid: int, appid: str | None, manual: bool) -> None:
@@ -269,6 +276,7 @@ class Daemon:
             started_monotonic=time.monotonic(),
             planned_name=f"{game}_{now.strftime('%Y-%m-%d_%H-%M-%S')}.mp4",
         )
+        self._session_size_baseline = storage.video_sizes(self.cfg.paths.sessions_path)
         self.gsr.toggle_session()  # SIGRTMIN -> start regular recording
         self.session = record
         self.session_active = True
@@ -294,6 +302,22 @@ class Daemon:
         planned = record.planned_name
         log.info("stopping session (%s); planned file=%s", reason, planned)
 
+        if reason == "size-limit":
+            self._size_limited_games[record.watched_pid] = record.appid
+
+        # A dead recorder cannot be toggled. Clear the active state first so a
+        # failed child never strands the daemon in a phantom session.
+        if not self.gsr.is_alive():
+            log.error(
+                "session recorder already exited (code=%s); clearing session state",
+                self.gsr.returncode,
+            )
+            self._clear_active_session()
+            self._last_stop_monotonic = time.monotonic()
+            self._write_interrupted_sidecar(record)
+            self.notify("Recording interrupted", f"{record.game}: recorder exited")
+            return
+
         # Arrange finalization BEFORE signalling stop, so we don't miss a fast
         # save-hook callback.
         try:
@@ -306,15 +330,63 @@ class Daemon:
             FINALIZE_FALLBACK_S, lambda: asyncio.ensure_future(self._finalize_fallback())
         )
 
-        self.gsr.toggle_session()  # SIGRTMIN -> stop
+        try:
+            self.gsr.toggle_session()  # SIGRTMIN -> stop
+        except Exception:  # noqa: BLE001
+            log.exception("failed to stop session recorder")
+            self._finalizing = None
+            if self._finalize_timer:
+                self._finalize_timer.cancel()
+                self._finalize_timer = None
+            self._clear_active_session()
+            self._last_stop_monotonic = time.monotonic()
+            self._write_interrupted_sidecar(record)
+            self.notify("Recording interrupted", f"{record.game}: could not stop recorder")
+            await self._maybe_stop_encoder()
+            return
 
+        self._clear_active_session()
+        self._last_stop_monotonic = time.monotonic()
+
+    def _clear_active_session(self) -> None:
         if self._pid_task and not self._pid_task.done():
             self._pid_task.cancel()
         self._pid_task = None
-
         self.session_active = False
         self.session = None
-        self._last_stop_monotonic = time.monotonic()
+        self._session_size_baseline = {}
+
+    def _write_interrupted_sidecar(self, record: SessionRecord) -> None:
+        target = self.cfg.paths.sessions_path / record.planned_name
+        try:
+            record.write_sidecar(target)
+        except OSError:
+            log.exception("could not preserve interrupted session sidecar")
+
+    def _current_session_size_bytes(self) -> int:
+        if not self.session_active:
+            return 0
+        return storage.bytes_grown_since(
+            self.cfg.paths.sessions_path,
+            self._session_size_baseline,
+        )
+
+    def _prune_size_limit_blocks(self) -> None:
+        for pid in list(self._size_limited_games):
+            if not steam_gate.pid_exists(pid):
+                del self._size_limited_games[pid]
+
+    def _is_size_limited(self, pid: int, appid: str | None) -> bool:
+        self._prune_size_limit_blocks()
+        return any(
+            blocked_pid == pid or (appid is not None and blocked_appid == appid)
+            for blocked_pid, blocked_appid in self._size_limited_games.items()
+        )
+
+    def _clear_size_limit_block(self, pid: int, appid: str | None) -> None:
+        for blocked_pid, blocked_appid in list(self._size_limited_games.items()):
+            if blocked_pid == pid or (appid is not None and blocked_appid == appid):
+                del self._size_limited_games[blocked_pid]
 
     async def _on_save(self, a: str, b: str) -> None:
         # Be robust to argument ordering: type is whichever is a known type.
@@ -415,6 +487,7 @@ class Daemon:
 
     # --------------------------------------------------------------- status
     def status(self) -> dict:
+        session_size = self._current_session_size_bytes()
         return {
             "gsr_alive": self.gsr.is_alive(),
             "gsr_pid": self.gsr.pid,
@@ -424,6 +497,9 @@ class Daemon:
             "watched_pid": self.session.watched_pid if self.session else None,
             "highlights": len(self.session.highlights) if self.session else 0,
             "started_at": self.session.started_at if self.session else None,
+            "session_size_bytes": session_size,
+            "session_max_size_bytes": self.cfg.session.max_size_bytes,
+            "size_limited_games": len(self._size_limited_games),
             "kdotool": focus.kdotool_available(),
             "auto_start": self.cfg.session.auto_start,
             "mode": "always-on" if self.cfg.recording.always_on else "sessions-only",
@@ -454,26 +530,54 @@ class Daemon:
                 return
 
     # --------------------------------------------------------------- health
+    async def _health_check(self) -> None:
+        self._prune_size_limit_blocks()
+        gsr_alive = self.gsr.is_alive()
+
+        if self.session_active and not gsr_alive:
+            async with self._lock:
+                if self.session_active and not self.gsr.is_alive():
+                    log.error("GSR process died during a session")
+                    await self._stop_session(reason="encoder-exit")
+
+        limit = self.cfg.session.max_size_bytes
+        if self.session_active and self.gsr.is_alive() and limit > 0:
+            size = self._current_session_size_bytes()
+            if size >= limit:
+                async with self._lock:
+                    if (
+                        self.session_active
+                        and self.gsr.is_alive()
+                        and self._current_session_size_bytes() >= limit
+                    ):
+                        game = self.session.game if self.session else "game"
+                        log.warning(
+                            "session size limit reached: %.2f GiB >= %.2f GiB",
+                            size / (1024 ** 3),
+                            self.cfg.session.max_size_gb,
+                        )
+                        self.notify(
+                            "Session size limit reached",
+                            f"Stopped {game} at {self.cfg.session.max_size_gb:g} GB; "
+                            "auto-recording will resume after the game exits",
+                        )
+                        await self._stop_session(reason="size-limit")
+
+        # In sessions-only mode a missing encoder is expected while idle. In
+        # always-on mode, restore the rolling buffer after clearing any session.
+        if self.cfg.recording.always_on and not self.gsr.is_alive():
+            try:
+                self.gsr.start()
+                log.info("GSR restarted (pid=%s)", self.gsr.pid)
+            except Exception:  # noqa: BLE001
+                log.exception("GSR restart failed; retrying in 5s")
+
     async def _health_loop(self) -> None:
         while not self._stopping:
             await asyncio.sleep(5.0)
             if self._stopping:
                 break
-            # In sessions-only mode GSR is intentionally absent between games.
-            if not self.cfg.recording.always_on:
-                continue
-            if not self.gsr.is_alive():
-                log.error("GSR process died; restarting (session state lost)")
-                if self.session_active:
-                    self.session_active = False
-                    self.session = None
-                    if self._pid_task and not self._pid_task.done():
-                        self._pid_task.cancel()
-                try:
-                    self.gsr.start()
-                    log.info("GSR restarted (pid=%s)", self.gsr.pid)
-                except Exception:  # noqa: BLE001
-                    log.exception("GSR restart failed; retrying in 5s")
+            await self._health_check()
 
     # -------------------------------------------------------------- shutdown
     async def shutdown(self, sig: signal.Signals) -> None:

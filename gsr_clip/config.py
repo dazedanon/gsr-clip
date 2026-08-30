@@ -77,9 +77,16 @@ class SessionConfig:
     require_steam_game: bool = True
     auto_stop_on_exit: bool = True
     stop_on_focus_loss: bool = False
+    # Stop one runaway session before it can consume the whole storage cap.
+    # 0 disables the per-session limit. Interpreted as GiB (1024^3 bytes).
+    max_size_gb: float = 20.0
     focus_poll_seconds: float = 1.0
     pid_poll_seconds: float = 2.0
     debounce_seconds: float = 3.0
+
+    @property
+    def max_size_bytes(self) -> int:
+        return int(self.max_size_gb * 1024 ** 3) if self.max_size_gb > 0 else 0
 
 
 @dataclass
