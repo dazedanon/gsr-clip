@@ -38,6 +38,9 @@ class RecordingConfig:
     # clips, persistent recording icon). always_on=False = sessions-only: GSR is
     # launched on session start and shut down on session end.
     always_on: bool = True
+    # "portal" shows the desktop permission picker. A monitor connector such
+    # as "HDMI-A-1" captures that display directly without portal UI.
+    capture_source: str = "portal"
     buffer_seconds: int = 300
     clip_length: str = "full"  # "full" or one of CLIP_BUCKET_SIGNALS keys (as str/int)
     fps: int = 60

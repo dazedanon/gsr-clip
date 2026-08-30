@@ -7,6 +7,7 @@
 # always_on = false -> sessions-only: GSR runs only during a Steam game session,
 #                      so the recording icon appears only in-game
 always_on = true
+capture_source = "portal"    # portal picker, or a direct connector from --list-monitors
 buffer_seconds = 300
 clip_length = "full"        # "full" (whole buffer) or one of: 10, 30, 60, 300, 600, 1800
 fps = 60

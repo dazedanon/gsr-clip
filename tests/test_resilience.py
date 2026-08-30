@@ -10,6 +10,7 @@ from unittest.mock import patch
 from gsr_clip import storage
 from gsr_clip.config import Config
 from gsr_clip.daemon import Daemon
+from gsr_clip.gsr_process import GSRProcess
 from gsr_clip.highlights import SessionRecord
 
 
@@ -62,6 +63,26 @@ class StorageGrowthTests(unittest.TestCase):
             (directory / "note.txt").write_bytes(b"ignored")
 
             self.assertEqual(storage.bytes_grown_since(directory, baseline), 8)
+
+
+class CaptureSourceTests(unittest.TestCase):
+    def test_portal_source_includes_restore_options(self) -> None:
+        cfg = Config()
+        cfg.recording.capture_source = "portal"
+
+        argv = GSRProcess(cfg).build_argv()
+
+        self.assertEqual(argv[argv.index("-w") + 1], "portal")
+        self.assertIn("-restore-portal-session", argv)
+
+    def test_direct_monitor_skips_portal_options(self) -> None:
+        cfg = Config()
+        cfg.recording.capture_source = "HDMI-A-1"
+
+        argv = GSRProcess(cfg).build_argv()
+
+        self.assertEqual(argv[argv.index("-w") + 1], "HDMI-A-1")
+        self.assertNotIn("-restore-portal-session", argv)
 
 
 class DaemonResilienceTests(unittest.IsolatedAsyncioTestCase):

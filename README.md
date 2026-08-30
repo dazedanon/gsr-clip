@@ -166,6 +166,13 @@ is set, it overrides the capture-audio/mic checkboxes (those only apply if
 - `recording.always_on = true` — rolling buffer always running (instant clips, persistent recording icon).
 - `recording.always_on = false` — **sessions-only**: GSR runs only during a Steam game, so the recording icon only appears in-game.
 
+### Capture source
+
+`recording.capture_source = "portal"` uses the desktop share picker and its
+restore token. To bypass the picker and always record one display, set it to a
+connector returned by `gpu-screen-recorder --list-monitors`, for example
+`capture_source = "HDMI-A-1"`.
+
 ### Notifications
 
 Session start/stop and highlights also play a short **sound** (configurable),

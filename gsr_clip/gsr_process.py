@@ -69,11 +69,17 @@ class GSRProcess:
     # ---- lifecycle ----
     def build_argv(self) -> list[str]:
         rec = self.cfg.recording
+        capture_source = rec.capture_source.strip() or "portal"
         argv = [
             GSR_BIN,
-            "-w", "portal",
-            "-restore-portal-session", "yes",
-            "-portal-session-token-filepath", str(rec.portal_token_path),
+            "-w", capture_source,
+        ]
+        if capture_source == "portal":
+            argv += [
+                "-restore-portal-session", "yes",
+                "-portal-session-token-filepath", str(rec.portal_token_path),
+            ]
+        argv += [
             "-f", str(rec.fps),
             "-fm", rec.frame_rate_mode,
             "-s", rec.resolution,

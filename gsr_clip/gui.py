@@ -260,6 +260,7 @@ class MainWindow(QMainWindow):
             [("Sessions-only (record only in-game)", False), ("Always-on (rolling buffer)", True)],
             r.always_on,
         ))
+        f.addRow("Capture source", self._text("recording.capture_source", r.capture_source))
         f.addRow("FPS", self._int("recording.fps", r.fps, 10, 480))
         f.addRow("Resolution", self._text("recording.resolution", r.resolution))
         f.addRow("Frame rate mode", self._combo(
