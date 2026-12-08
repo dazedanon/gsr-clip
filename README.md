@@ -63,6 +63,9 @@ systemctl --user enable --now gsr-clip.service
 gsr-clip status
 ```
 
+Use one option, not both.
+While the pacman package is installed, a venv that sees system packages runs the package's code instead of this checkout, so `install.sh` stops and says so.
+
 ### Migrating from the venv install to the package
 
 The venv install drops user-level overrides that shadow the packaged files.

@@ -31,6 +31,21 @@ else
     "$VENV/bin/pip" install --quiet -e "$PROJECT_DIR"
 fi
 
+# --- make sure the venv runs this checkout ---
+# A venv that sees system packages imports a pacman-installed gsr_clip ahead of
+# the editable install, so the service and GUI would keep running the package's
+# old code while this script reported success.
+RUNS_FROM="$(cd / && "$VENV/bin/python" -c 'import gsr_clip, os; print(os.path.dirname(os.path.realpath(gsr_clip.__file__)))')"
+if [ "$RUNS_FROM" != "$(realpath "$PROJECT_DIR/gsr_clip")" ]; then
+    warn "The venv runs gsr-clip from $RUNS_FROM, not from this checkout,"
+    warn "so installing here would change nothing. The service and launcher were left as they were."
+    if pacman -Qq gsr-clip >/dev/null 2>&1; then
+        warn "That is the gsr-clip pacman package. Update it instead (README, Option A):"
+        warn "  cd $PROJECT_DIR && makepkg -si"
+    fi
+    exit 1
+fi
+
 # --- dependency checks ---
 check_bin() {
     if command -v "$1" >/dev/null 2>&1; then
