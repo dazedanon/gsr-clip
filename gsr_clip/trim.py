@@ -97,6 +97,8 @@ def export_clip(
                 break
     for t in readers:
         t.join()
+    for pipe in (proc.stdout, proc.stderr):
+        pipe.close()
     if cancelled or proc.returncode != 0:
         part.unlink(missing_ok=True)
         if cancelled:
