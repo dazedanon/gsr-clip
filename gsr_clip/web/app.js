@@ -127,6 +127,12 @@ const midFrame = (t) => Math.min(S.dur, (frameOf(clamp(t, 0, S.dur)) + 0.5) / fp
 const snapIn = (t) => frameStart(clamp(t, 0, S.dur));
 const snapOut = (t) => Math.min(S.dur, Math.ceil(clamp(t, 0, S.dur) * fps() - 1e-6) / fps());
 const edgeFrame = (edge) => (edge === "in" ? S.sel.in : (Math.ceil(S.sel.out * fps() - 1e-6) - 1) / fps());
+// In, Out and the playhead are shown to 0.01 s, rounded into their own frame
+// so a shown time typed back picks the same frame (at up to 100 fps): In and
+// the playhead (edge "in") round up from a frame's start, Out rounds down
+// from the end of its last frame.
+const fmtEdge = (edge, t) =>
+  fmt(edge === "out" ? Math.floor(t * 100 + 1e-6) / 100 : Math.ceil(t * 100 - 1e-6) / 100);
 
 // ------------------------------------------------------------- session list
 async function loadSessions() {
@@ -613,7 +619,7 @@ for (const [id, edge] of [["#in-time", "in"], ["#out-time", "out"]]) {
   const commit = () => {
     if (!S.dur) return true;
     const raw = input.value.trim();
-    const shown = S.sel ? fmt(edge === "in" ? S.sel.in : S.sel.out) : "";
+    const shown = S.sel ? fmtEdge(edge, edge === "in" ? S.sel.in : S.sel.out) : "";
     if (!raw || raw === shown) { input.classList.remove("bad"); return true; }
     const t = parseTime(raw);
     if (!Number.isFinite(t) || t > S.dur + 0.01) {
@@ -625,7 +631,7 @@ for (const [id, edge] of [["#in-time", "in"], ["#out-time", "out"]]) {
     input.classList.remove("bad");
     setStatus("");
     const v = edge === "in" ? S.sel.in : S.sel.out;
-    input.value = fmt(v);
+    input.value = fmtEdge(edge, v);
     seek(edgeFrame(edge));
     if (S.sel.in < S.view.start || S.sel.out > S.view.end) fitSelection();
     return true;
@@ -746,7 +752,7 @@ function renderPlayhead(t = playhead()) {
   const p = pctView(t);
   $("#zt-ph").style.left = p + "%";
   $("#zt-ph").classList.toggle("hidden", p < 0 || p > 100);
-  $("#now").textContent = fmt(t);
+  $("#now").textContent = fmtEdge("in", t);
 }
 
 function render() {
@@ -774,9 +780,9 @@ function render() {
     $("#zt-sel").style.borderRightWidth = pctView(sel.out) > 100 ? "0" : "";
   }
   // fields
-  for (const [id, v] of [["#in-time", sel?.in], ["#out-time", sel?.out]]) {
-    const input = $(id);
-    if (document.activeElement !== input) { input.value = v == null ? "" : fmt(v); input.classList.remove("bad"); }
+  for (const [edge, v] of [["in", sel?.in], ["out", sel?.out]]) {
+    const input = $(`#${edge}-time`);
+    if (document.activeElement !== input) { input.value = v == null ? "" : fmtEdge(edge, v); input.classList.remove("bad"); }
   }
   $("#sel-dur").textContent = sel ? `${(sel.out - sel.in).toFixed(sel.out - sel.in < 10 ? 2 : 1)} s` : "";
   $("#zoom-hint").textContent = sel
