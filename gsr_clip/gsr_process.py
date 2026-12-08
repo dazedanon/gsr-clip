@@ -86,6 +86,10 @@ class GSRProcess:
             "-r", str(rec.buffer_seconds),
             "-c", "mp4",
             "-ac", rec.audio_codec,
+            # Without this GSR logs its frame rate every second, which pushes
+            # everything else out of the user journal within the hour. Its
+            # warnings and errors still print.
+            "-v", "no",
         ]
         if rec.capture_audio:
             src = rec.audio.strip()

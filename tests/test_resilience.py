@@ -86,6 +86,11 @@ class CaptureSourceTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("-w") + 1], "HDMI-A-1")
         self.assertNotIn("-restore-portal-session", argv)
 
+    def test_recorder_does_not_print_fps_every_second(self) -> None:
+        argv = GSRProcess(Config()).build_argv()
+
+        self.assertEqual(argv[argv.index("-v") + 1], "no")
+
 
 class DaemonResilienceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
