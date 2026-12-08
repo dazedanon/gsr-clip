@@ -115,6 +115,12 @@ def enforce_limit(
             continue
         freed += r.size
         deleted.append(r.path)
+        log.info(
+            "deleted %s (%.1f MB) to stay under the %.1f GB storage cap",
+            r.path,
+            r.size / (1024 * 1024),
+            cfg.storage.max_size_gb,
+        )
         sc = sidecar_path_for(r.path)
         if sc.exists():
             try:
