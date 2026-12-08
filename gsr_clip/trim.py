@@ -22,6 +22,12 @@ MIN_1080P_KBPS = 2500
 # An export's .part file that has not been written to for this long belongs
 # to an export that died (viewer killed) and can be removed.
 STALE_PART_SECONDS = 600.0
+# The container for each clip file type. ffmpeg writes to a .part file, so it
+# can't tell the type from the clip's name and is told it instead.
+_MUXERS = {
+    ".mp4": "mp4", ".m4v": "mp4", ".mov": "mov", ".mkv": "matroska",
+    ".webm": "webm", ".flv": "flv", ".ts": "mpegts", ".avi": "avi",
+}
 
 
 def export_clip(
@@ -49,6 +55,9 @@ def export_clip(
     duration = end - start
     if duration <= 0:
         return False, "the selection is empty"
+    muxer = _MUXERS.get(out.suffix.lower())
+    if muxer is None:
+        return False, f"can't write {out.suffix or 'extension-less'} clips; use one of {', '.join(_MUXERS)}"
     out.parent.mkdir(parents=True, exist_ok=True)
     part = part_path(out)
     cmd = [
@@ -58,8 +67,9 @@ def export_clip(
         "-i", str(src),
         "-t", f"{duration:.3f}",
         *_codec_args(duration, target_mb),
-        "-movflags", "+faststart",
-        "-f", "mp4", str(part),
+        # Index first, so players and chat apps can start before the end loads.
+        *(["-movflags", "+faststart"] if muxer in ("mp4", "mov") else []),
+        "-f", muxer, str(part),
     ]
     try:
         proc = subprocess.Popen(
