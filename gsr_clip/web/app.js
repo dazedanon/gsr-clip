@@ -1174,7 +1174,9 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   const tag = e.target.tagName;
-  if (!S.cur || !S.dur || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  // Typing goes to text fields; the volume slider keeps no keys for itself.
+  const typing = (tag === "INPUT" && e.target.type !== "range") || tag === "SELECT" || tag === "TEXTAREA";
+  if (!S.cur || !S.dur || typing) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
   if (k === " ") { if (tag === "BUTTON") e.target.blur(); togglePlay(); }
