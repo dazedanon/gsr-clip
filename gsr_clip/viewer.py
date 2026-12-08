@@ -401,6 +401,9 @@ class Handler(BaseHTTPRequestHandler):
         self.server.touch()
         route = urlparse(self.path).path
         payload = self._read_json()
+        if not self._from_own_page():
+            self._send_json({"ok": False, "error": "request from another site"}, 403)
+            return
         if payload is None:
             self._send_json({"ok": False, "error": "bad json"}, 400)
             return
@@ -414,6 +417,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": True} if ok else {"ok": False, "error": msg}, 200 if ok else 400)
         else:
             self.send_error(404)
+
+    def _from_own_page(self) -> bool:
+        """False when the request comes from another site.
+
+        Browsers name the page's origin on every cross-site POST, so this stops
+        other web pages, including a DNS-rebound name for 127.0.0.1, from
+        exporting, deleting or opening files. Tools like curl send no Origin.
+        """
+        port = self.server.server_address[1]
+        ours = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        host = self.headers.get("Host")
+        origin = self.headers.get("Origin")
+        if host is not None and host not in ours:
+            return False
+        return origin is None or origin in {f"http://{h}" for h in ours}
 
     # ----- api impl -----
     def _thumb(self, query: dict) -> None:

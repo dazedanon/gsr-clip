@@ -127,10 +127,10 @@ class ViewerApiTest(unittest.TestCase):
             with err:
                 return err.code, err.read(), dict(err.headers)
 
-    def post(self, route: str, payload: dict) -> tuple[int, dict]:
+    def post(self, route: str, payload: dict, headers: dict | None = None) -> tuple[int, dict]:
         req = urllib.request.Request(
             self.base + route, data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"}, method="POST",
+            headers={"Content-Type": "application/json", **(headers or {})}, method="POST",
         )
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
@@ -263,6 +263,23 @@ class ViewerApiTest(unittest.TestCase):
         status, body = self.post("/api/trim", {"file": "A.mp4", "start": 0, "end": 5, "target_mb": 0.5})
         self.assertEqual(status, 200, body)
         self.assertLessEqual(body["size"], 0.5 * 1024 * 1024)
+
+    def test_other_sites_cannot_post(self) -> None:
+        # A page on another site (or a DNS-rebound name for 127.0.0.1) must not
+        # be able to delete, export or open files through the viewer.
+        path = self.add_session("A.mp4")
+        port = self.server.server_address[1]
+        for headers in (
+            {"Origin": "http://localhost:8813"},
+            {"Origin": "null"},
+            {"Host": f"rebound.example:{port}", "Origin": f"http://rebound.example:{port}"},
+        ):
+            status, _ = self.post("/api/delete", {"file": "A.mp4"}, headers)
+            self.assertEqual(status, 403, headers)
+            self.assertTrue(path.exists())
+        status, _ = self.post("/api/delete", {"file": "A.mp4"}, {"Origin": f"http://localhost:{port}"})
+        self.assertEqual(status, 200)
+        self.assertFalse(path.exists())
 
     def test_reveal_only_opens_files_in_its_folders(self) -> None:
         self.add_session("A.mp4")
