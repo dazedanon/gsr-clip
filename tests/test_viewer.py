@@ -427,6 +427,18 @@ class ViewerApiTest(unittest.TestCase):
         self.assertEqual((status, headers["Content-Type"]), (200, "image/jpeg"))
         self.assertTrue(data.startswith(b"\xff\xd8"))
 
+    def test_clips_list_only_what_it_serves(self) -> None:
+        # A link in the clips folder to a file elsewhere is not served, so it
+        # must not be listed either (it would show a dead thumbnail and drag).
+        self.add_session("A.mp4")
+        clip = self.export({"file": "A.mp4", "start": 0, "end": 1})
+        elsewhere = self.tmp / "elsewhere.mp4"
+        shutil.copy(clip, elsewhere)
+        (self.cfg.clips_path / "A_linked.mp4").symlink_to(elsewhere)
+        self.assertEqual(self.get("/clip/A_linked.mp4")[0], 404)
+        _, body, _ = self.get("/api/clips?file=A.mp4")
+        self.assertEqual([c["name"] for c in json.loads(body)], [clip.name])
+
     def test_storage_reports_usage_and_cap(self) -> None:
         a = self.add_session("A.mp4")
         clip = self.export({"file": "A.mp4", "start": 0, "end": 1})

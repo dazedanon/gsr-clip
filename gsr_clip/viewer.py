@@ -151,7 +151,8 @@ class Library:
         files = []
         if self.clips_dir.is_dir():
             for p in self.clips_dir.iterdir():
-                if p.suffix != ".mp4" or not p.name.startswith(prefix):
+                # Only what /clip/ serves, or the row's thumbnail and drag are dead.
+                if not p.name.startswith(prefix) or self.clip_file(p.name) is None:
                     continue
                 try:
                     files.append((p, p.stat()))
