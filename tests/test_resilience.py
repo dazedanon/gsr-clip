@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import os
+import signal
 import tempfile
 import unittest
 from datetime import datetime
@@ -139,6 +141,52 @@ class DaemonResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(daemon.session_active)
         self.assertIsNone(daemon.session)
         self.assertIsNone(daemon._finalizing)
+
+    # A session must always end as <game>_<start>.mp4 beside its sidecar, never
+    # as GSR's own Video_*.mp4 with the highlights in a file of another name.
+    def gsr_output(self) -> Path:
+        path = self.cfg.paths.sessions_path / "Video_2026-12-06_18-33-52.mp4"
+        path.write_bytes(b"recording")
+        return path
+
+    def assert_settled(self, daemon: Daemon) -> None:
+        folder = self.cfg.paths.sessions_path
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["Test_Game.highlights.json", "Test_Game.mp4"])
+        self.assertEqual((folder / "Test_Game.mp4").read_bytes(), b"recording")
+        self.assertFalse(daemon.session_active)
+        self.assertIsNone(daemon._finalizing)
+
+    async def test_shutdown_finishes_the_active_session(self) -> None:
+        daemon = self.make_daemon(alive=True)
+        daemon.play_sound = lambda *_args: None  # type: ignore[method-assign]
+        output = self.gsr_output()
+        # Like GSR: stopping the recording runs the save hook with the file.
+        daemon.gsr.toggle_session = lambda: asyncio.get_running_loop().call_soon(  # type: ignore[method-assign]
+            lambda: asyncio.ensure_future(daemon._on_save("regular", str(output)))
+        )
+
+        await daemon.shutdown(signal.SIGTERM)
+
+        self.assert_settled(daemon)
+
+    async def test_missing_save_hook_still_renames_the_recording(self) -> None:
+        daemon = self.make_daemon(alive=True)
+        daemon.play_sound = lambda *_args: None  # type: ignore[method-assign]
+        self.gsr_output()
+
+        with patch("gsr_clip.daemon.FINALIZE_FALLBACK_S", 0.05):
+            await daemon._stop_session(reason="game-exit")
+            await asyncio.sleep(0.3)
+
+        self.assert_settled(daemon)
+
+    async def test_dead_recorder_still_renames_the_recording(self) -> None:
+        daemon = self.make_daemon(alive=False)
+        self.gsr_output()
+
+        await daemon._stop_session(reason="game-exit")
+
+        self.assert_settled(daemon)
 
     async def test_size_limit_block_expires_with_game_process(self) -> None:
         daemon = self.make_daemon(alive=True)

@@ -8,6 +8,9 @@ Type=simple
 ExecStart=/usr/bin/gsr-clip start
 Restart=on-failure
 RestartSec=3
+# Stop only the daemon at first: it ends an active session so GSR saves and
+# the video gets its game name, then stops GSR itself.
+KillMode=mixed
 # Graphical env (WAYLAND_DISPLAY/XDG_RUNTIME_DIR/DBUS_SESSION_BUS_ADDRESS) must be
 # present in the systemd user manager for portal capture, kdotool and notify-send.
 # Run once after install:

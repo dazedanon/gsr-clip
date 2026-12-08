@@ -41,7 +41,8 @@ class Daemon:
         self.session: SessionRecord | None = None
         self.session_active = False
         self._pid_task: asyncio.Task | None = None
-        self._finalizing: tuple[SessionRecord, str] | None = None
+        # (record, planned name, videos that existed before it started)
+        self._finalizing: tuple[SessionRecord, str, set[Path]] | None = None
         self._finalize_timer: asyncio.TimerHandle | None = None
         self._last_stop_monotonic = 0.0
         self._session_size_baseline: dict[Path, int] = {}
@@ -300,6 +301,7 @@ class Daemon:
             return
         record = self.session
         planned = record.planned_name
+        before = set(self._session_size_baseline)
         log.info("stopping session (%s); planned file=%s", reason, planned)
 
         if reason == "size-limit":
@@ -314,7 +316,7 @@ class Daemon:
             )
             self._clear_active_session()
             self._last_stop_monotonic = time.monotonic()
-            self._write_interrupted_sidecar(record)
+            self._settle_session_file(record, planned, before)
             self.notify("Recording interrupted", f"{record.game}: recorder exited")
             return
 
@@ -324,7 +326,7 @@ class Daemon:
             self.cfg.session_name_path.write_text(planned)
         except OSError:
             log.exception("could not write session-name file")
-        self._finalizing = (record, planned)
+        self._finalizing = (record, planned, before)
         loop = asyncio.get_running_loop()
         self._finalize_timer = loop.call_later(
             FINALIZE_FALLBACK_S, lambda: asyncio.ensure_future(self._finalize_fallback())
@@ -340,7 +342,7 @@ class Daemon:
                 self._finalize_timer = None
             self._clear_active_session()
             self._last_stop_monotonic = time.monotonic()
-            self._write_interrupted_sidecar(record)
+            self._settle_session_file(record, planned, before)
             self.notify("Recording interrupted", f"{record.game}: could not stop recorder")
             await self._maybe_stop_encoder()
             return
@@ -356,12 +358,32 @@ class Daemon:
         self.session = None
         self._session_size_baseline = {}
 
-    def _write_interrupted_sidecar(self, record: SessionRecord) -> None:
-        target = self.cfg.paths.sessions_path / record.planned_name
+    def _settle_session_file(
+        self, record: SessionRecord, planned: str, before: set[Path], saved: Path | None = None
+    ) -> Path:
+        """Give a finished session's video its planned name and write its sidecar.
+
+        ``saved`` is the file GSR's save hook reported. Without it (the hook did
+        not fire, GSR died, or the daemon is shutting down) GSR's output is the
+        newest video that appeared in the sessions folder during the session.
+        """
+        folder = self.cfg.paths.sessions_path
+        target = folder / planned
+        source = saved if saved is not None and saved.exists() else None
+        if source is None:
+            fresh = [p for p in storage.video_sizes(folder) if p not in before and p != target]
+            source = max(fresh, key=lambda p: p.stat().st_mtime, default=None)
+        if source is not None and source != target:
+            try:
+                source.rename(target)
+            except OSError:
+                log.exception("rename %s -> %s failed; keeping original", source, target)
+                target = source
         try:
             record.write_sidecar(target)
         except OSError:
-            log.exception("could not preserve interrupted session sidecar")
+            log.exception("could not write session sidecar %s", target)
+        return target
 
     def _current_session_size_bytes(self) -> int:
         if not self.session_active:
@@ -407,20 +429,13 @@ class Daemon:
         if not self._finalizing:
             log.info("regular save with no pending session; leaving as-is: %s", gsr_path)
             return
-        record, planned = self._finalizing
+        record, planned, before = self._finalizing
         self._finalizing = None
         if self._finalize_timer:
             self._finalize_timer.cancel()
             self._finalize_timer = None
 
-        target = self.cfg.paths.sessions_path / planned
-        try:
-            if gsr_path.exists() and gsr_path != target:
-                gsr_path.rename(target)
-        except OSError:
-            log.exception("rename %s -> %s failed; keeping original", gsr_path, target)
-            target = gsr_path
-        record.write_sidecar(target)
+        target = self._settle_session_file(record, planned, before, gsr_path)
         log.info("session finalized: %s", target)
         if self.cfg.notifications.session_stop:
             self.notify("Recording stopped", str(target))
@@ -430,11 +445,11 @@ class Daemon:
     async def _finalize_fallback(self) -> None:
         if not self._finalizing:
             return
-        record, planned = self._finalizing
+        record, planned, before = self._finalizing
         self._finalizing = None
-        log.warning("save hook did not fire; finalizing sidecar with planned name")
-        target = self.cfg.paths.sessions_path / planned
-        record.write_sidecar(target)
+        log.warning("save hook did not fire; finalizing the session without it")
+        target = self._settle_session_file(record, planned, before)
+        log.info("session finalized: %s", target)
         if self.cfg.notifications.session_stop:
             self.notify("Recording stopped", str(target))
         self.play_sound(self.cfg.notifications.sound_session_stop)
@@ -589,6 +604,16 @@ class Daemon:
             self._pid_task.cancel()
         for t in self._tasks:
             t.cancel()
+        # End an active session like a normal stop, so its video is renamed and
+        # keeps its highlights instead of staying GSR's Video_*.mp4. The IPC
+        # server stays up meanwhile for GSR's save hook.
+        async with self._lock:
+            await self._stop_session(reason="shutdown")
+        deadline = time.monotonic() + FINALIZE_FALLBACK_S + 2
+        while self._finalizing is not None and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        if self._finalizing is not None:
+            await self._finalize_fallback()
         if self._server:
             self._server.close()
         try:
