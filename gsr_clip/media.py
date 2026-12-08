@@ -1,4 +1,4 @@
-"""What the viewer can learn about a recording: length, frames and loudness.
+"""What the viewer can learn about a recording: its length and its frames.
 
 Everything here shells out to ffprobe/ffmpeg and is cached, so the viewer can
 ask freely while the user scrubs:
@@ -6,14 +6,10 @@ ask freely while the user scrubs:
 - :meth:`Media.probe` reads length and frame rate once per (size, mtime).
 - :meth:`Media.thumbnail` grabs one JPEG frame; a small in-memory LRU absorbs
   repeat hovers and filmstrip redraws.
-- :meth:`Media.loudness` returns a per-bin peak envelope of the audio, computed
-  once in the background and kept on disk (a 3-hour session takes ~10 s to
-  scan, after which the envelope is a few hundred KB read instantly).
 """
 
 from __future__ import annotations
 
-import array
 import logging
 import math
 import os
@@ -25,13 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 log = logging.getLogger("gsr-clip.media")
-
-# Loudness envelope resolution: one byte per bin, the peak level in that bin
-# mapped from LOUDNESS_FLOOR_DB..0 dBFS onto 0..255.
-LOUDNESS_BIN_SECONDS = 0.05
-LOUDNESS_FLOOR_DB = -48.0
-_LOUDNESS_RATE = 2000  # Hz; enough for an envelope, cheap to decode
-_SAMPLES_PER_BIN = int(_LOUDNESS_RATE * LOUDNESS_BIN_SECONDS)
 
 _THUMB_CACHE_ITEMS = 800
 _THUMB_PARALLEL = 4
@@ -57,13 +46,6 @@ def _identity(path: Path) -> str | None:
     return f"{path.name}.{st.st_size}.{st.st_mtime_ns}"
 
 
-def _level_byte(peak: int) -> int:
-    if peak <= 0:
-        return 0
-    db = 20.0 * math.log10(peak / 32768.0)
-    return max(0, min(255, round((db - LOUDNESS_FLOOR_DB) / -LOUDNESS_FLOOR_DB * 255)))
-
-
 class Media:
     def __init__(self, cache_dir: Path | None = None) -> None:
         self._cache_dir = cache_dir or default_cache_dir()
@@ -71,10 +53,6 @@ class Media:
         self._probes: dict[str, Probe | None] = {}
         self._thumbs: OrderedDict[tuple, bytes] = OrderedDict()
         self._thumb_slots = threading.BoundedSemaphore(_THUMB_PARALLEL)
-        # Loudness scans read the whole file; run one at a time so opening
-        # several sessions never stacks up full-disk reads while gaming.
-        self._scan_slot = threading.Lock()
-        self._scanning: set[str] = set()
 
     # --------------------------------------------------------------- probe
     def probe(self, path: Path) -> Probe | None:
@@ -113,58 +91,6 @@ class Media:
                     self._thumbs.popitem(last=False)
         return data
 
-    # ------------------------------------------------------------ loudness
-    def loudness(self, path: Path) -> bytes | None:
-        """The loudness envelope, or None while it is still being computed.
-
-        The first call for a file starts a background scan; later calls return
-        None until it lands, then the cached bytes. A file without audio gets
-        an empty envelope rather than None, so callers stop waiting.
-        """
-        key = _identity(path)
-        if key is None:
-            return b""
-        cached = self._loudness_file(key)
-        try:
-            return cached.read_bytes()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            log.exception("reading loudness cache %s", cached)
-        with self._lock:
-            if key in self._scanning:
-                return None
-            self._scanning.add(key)
-        threading.Thread(
-            target=self._scan_loudness, args=(path, key), daemon=True, name="loudness"
-        ).start()
-        return None
-
-    def _scan_loudness(self, path: Path, key: str) -> None:
-        try:
-            with self._scan_slot:
-                data = _scan_envelope(path)
-                target = self._loudness_file(key)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                tmp = target.with_suffix(".tmp")
-                tmp.write_bytes(data)
-                tmp.replace(target)
-        except Exception:  # noqa: BLE001
-            log.exception("loudness scan failed for %s", path)
-            # Cache an empty envelope so the UI stops polling for this file.
-            try:
-                target = self._loudness_file(key)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(b"")
-            except OSError:
-                pass
-        finally:
-            with self._lock:
-                self._scanning.discard(key)
-
-    def _loudness_file(self, key: str) -> Path:
-        return self._cache_dir / "loudness" / f"{key}.u8"
-
     # ----------------------------------------------------------- lifecycle
     def forget(self, path: Path) -> None:
         """Drop everything cached for ``path`` (call after deleting it)."""
@@ -174,24 +100,14 @@ class Media:
                 del self._probes[k]
             for k in [k for k in self._thumbs if k[0].startswith(prefix)]:
                 del self._thumbs[k]
-        folder = self._cache_dir / "loudness"
-        if folder.is_dir():
-            for f in folder.glob(f"{_glob_escape(path.name)}.*.u8"):
-                f.unlink(missing_ok=True)
 
-    def prune_cache(self, live: list[Path]) -> None:
-        """Delete cached envelopes except those of the current ``live`` files."""
-        folder = self._cache_dir / "loudness"
-        if not folder.is_dir():
-            return
-        keep = {f"{k}.u8" for k in (_identity(p) for p in live) if k}
-        for f in folder.iterdir():
-            if f.name not in keep:
-                f.unlink(missing_ok=True)
+    def prune_cache(self) -> None:
+        """Delete what older versions cached on disk and nothing reads now.
 
-
-def _glob_escape(name: str) -> str:
-    return "".join(f"[{c}]" if c in "*?[" else c for c in name)
+        Versions that drew an audio waveform kept one loudness envelope per
+        recording in the cache folder.
+        """
+        shutil.rmtree(self._cache_dir / "loudness", ignore_errors=True)
 
 
 def _probe(path: Path) -> Probe | None:
@@ -242,30 +158,3 @@ def _grab_frame(path: Path, t: float, width: int) -> bytes | None:
         return None
     return proc.stdout if proc.returncode == 0 and proc.stdout else None
 
-
-def _scan_envelope(path: Path) -> bytes:
-    cmd = [
-        "ffmpeg", "-v", "error", "-nostdin", "-i", str(path),
-        "-map", "0:a:0?", "-vn", "-ac", "1", "-ar", str(_LOUDNESS_RATE),
-        "-f", "s16le", "pipe:1",
-    ]
-    out = bytearray()
-    chunk_bins = 4096
-    chunk_bytes = chunk_bins * _SAMPLES_PER_BIN * 2
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-        assert proc.stdout is not None
-        pending = b""
-        while True:
-            data = proc.stdout.read(chunk_bytes)
-            if not data:
-                break
-            data = pending + data
-            usable = len(data) - len(data) % 2
-            pending = data[usable:]
-            samples = array.array("h")
-            samples.frombytes(data[:usable])
-            for i in range(0, len(samples), _SAMPLES_PER_BIN):
-                part = samples[i:i + _SAMPLES_PER_BIN]
-                out.append(_level_byte(max(max(part), -min(part))))
-        proc.wait()
-    return bytes(out)

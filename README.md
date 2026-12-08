@@ -17,7 +17,7 @@ See [`PLAN.md`](PLAN.md) for the full design.
 - **Highlight bookmarks** — tap during a session to drop timestamps into a JSON
   sidecar next to the video.
 - **Single encoder** — refuses to start if another GSR (e.g. Vice) is running.
-- **Trimmer** - a browser trimmer with a zoomable timeline, hover previews and a loudness track, for frame-accurate clips out of multi-hour sessions.
+- **Trimmer** - a browser trimmer with a zoomable filmstrip timeline and hover previews, for frame-accurate clips out of multi-hour sessions.
   `gsr-clip trim` cuts from the command line.
 - **Desktop GUI** — `gsr-clip-gui` (PySide6): status, service controls, one-click
   trimmer, and a settings editor for `config.toml`.
@@ -133,10 +133,11 @@ Clips are exported to `~/Videos/GSRClip/clips/`.
 
 The timeline has two parts, so long sessions stay easy to trim:
 
-- **Whole session** strip on top: a filmstrip and an audio loudness track, so loud moments stand out, with a thumbnail preview wherever you hover.
+- **Whole session** strip on top: a filmstrip of the whole recording, with a thumbnail preview wherever you hover.
   Click or drag to jump there.
   Highlights too close together to tell apart share one numbered marker; click it to zoom in on them.
-- **Zoomed track** below: scroll to zoom from minutes down to a couple of seconds (single frames), drag empty space to pan, and drag the blue **In/Out handles**.
+- **Zoomed track** below: a filmstrip of just the zoomed stretch, so you can see where you are in the recording.
+  Scroll to zoom from minutes down to a couple of seconds (single frames), drag empty space to pan, and drag the blue **In/Out handles**.
   The video shows the exact frame while you drag.
 
 Under the video sit the playback controls, a volume slider (`m` mutes; both are remembered) and the playback speed (½× to 4×, also used by Preview).
@@ -156,7 +157,7 @@ The panel on the right holds the rest:
 
 **Delete session…** removes a recording you are done with, after a confirmation; exported clips are kept.
 The session being recorded right now is listed but opens only once the game has closed.
-Thumbnails and loudness are computed on demand and cached in `~/.cache/gsr-clip/`.
+Thumbnails are made on demand and kept in memory while the viewer runs.
 The viewer exits by itself about 10 minutes after its last browser tab closes.
 
 ### Storage cap
@@ -219,7 +220,7 @@ gsr_clip/
   highlights.py   sidecar JSON
   trim.py         clip export: lossless copy or size-capped re-encode, with progress/cancel
   storage.py      size-cap enforcement (oldest-first auto-delete)
-  media.py        recording length, thumbnails and loudness (ffmpeg, cached)
+  media.py        recording length and thumbnails (ffmpeg, cached)
   viewer.py       localhost web viewer/trimmer (range-capable video server)
   web/            viewer UI (index.html, app.js, style.css)
   gui.py          PySide6 desktop app (status, controls, settings editor)

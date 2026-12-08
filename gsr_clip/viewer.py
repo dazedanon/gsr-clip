@@ -1,10 +1,10 @@
 """Local web viewer/trimmer for session recordings + highlight sidecars.
 
 Starts a tiny localhost HTTP server (stdlib only) that serves the session videos
-(with HTTP Range support so seeking works), thumbnails and loudness envelopes
-for the timeline, and a single-page UI. Clips are exported to ``GSRClip/clips/``
-in the background, either losslessly (stream copy) or re-encoded to a target
-size, and the page lists, serves and can drag out each session's clips.
+(with HTTP Range support so seeking works), thumbnails for the timeline, and a
+single-page UI. Clips are exported to ``GSRClip/clips/`` in the background,
+either losslessly (stream copy) or re-encoded to a target size, and the page
+lists, serves and can drag out each session's clips.
 
 If a viewer is already running on the port, launching another one just opens
 the browser on it. A viewer with no open page exits on its own after a while,
@@ -37,7 +37,7 @@ from . import focus, storage
 from .cli import _send
 from .config import Config, load_config
 from .highlights import load_sidecar, sidecar_path_for
-from .media import LOUDNESS_BIN_SECONDS, Media
+from .media import Media
 from .trim import export_clip, remove_stale_parts
 
 log = logging.getLogger("gsr-clip.viewer")
@@ -462,14 +462,11 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(obj).encode()
         self._send_bytes(body, "application/json", status, cache="no-store")
 
-    def _send_bytes(self, body: bytes, ctype: str, status: int = 200, cache: str = "no-cache",
-                    headers: dict | None = None) -> None:
+    def _send_bytes(self, body: bytes, ctype: str, status: int = 200, cache: str = "no-cache") -> None:
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
-        for k, v in (headers or {}).items():
-            self.send_header(k, v)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -578,8 +575,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(state)
         elif route == "/api/thumb":
             self._thumb(query)
-        elif route == "/api/loudness":
-            self._loudness(query)
         elif route.startswith("/video/"):
             self._serve_video(self.library.session_file(route[len("/video/"):]))
         elif route.startswith("/clip/"):
@@ -644,18 +639,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_bytes(data, "image/jpeg", cache="max-age=86400")
 
-    def _loudness(self, query: dict) -> None:
-        path = self.library.session_file(query.get("file", ""))
-        if path is None:
-            self.send_error(404)
-            return
-        data = self.library.media.loudness(path)
-        if data is None:
-            self._send_json({"pending": True}, 202)
-            return
-        self._send_bytes(data, "application/octet-stream", cache="max-age=86400",
-                         headers={"X-Bin-Seconds": str(LOUDNESS_BIN_SECONDS)})
-
     def _export(self, payload: dict) -> None:
         try:
             start = float(payload["start"])
@@ -701,7 +684,7 @@ def make_server(cfg: Config, port: int = DEFAULT_PORT, media: Media | None = Non
     library = Library(cfg, media)
     server = _Server(("127.0.0.1", port), library)
     def tidy() -> None:
-        media.prune_cache(list(cfg.paths.sessions_path.glob("*.mp4")))
+        media.prune_cache()
         remove_stale_parts(cfg.clips_path)
 
     threading.Thread(target=tidy, daemon=True).start()

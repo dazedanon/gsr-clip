@@ -281,33 +281,21 @@ class ViewerApiTest(unittest.TestCase):
         self.assertEqual(self.get("/api/thumb?file=missing.mp4&t=1")[0], 404)
         self.assertEqual(self.get("/video/..%2F..%2Fetc%2Fpasswd")[0], 404)
 
-    def test_loudness_is_computed_in_background_then_cached(self) -> None:
+    def test_waveform_cache_from_older_versions_is_removed(self) -> None:
         self.add_session("A.mp4")
-        status, _, _ = self.get("/api/loudness?file=A.mp4")
-        self.assertEqual(status, 202)
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            status, body, headers = self.get("/api/loudness?file=A.mp4")
-            if status == 200:
-                break
-            time.sleep(0.2)
-        self.assertEqual(status, 200)
-        self.assertEqual(float(headers["X-Bin-Seconds"]), 0.05)
-        self.assertAlmostEqual(len(body), 100, delta=2)  # 5 s / 50 ms
-        # lavfi's sine is a steady -18 dBFS tone: (48 - 18) / 48 * 255 = 159.
-        self.assertTrue(all(150 <= b <= 165 for b in body[2:-2]), list(body))
-        self.assertEqual(len(list((self.cache / "loudness").glob("A.mp4.*.u8"))), 1)
+        old = self.cache / "loudness" / "A.mp4.1.2.u8"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"x")
+        self.server.library.media.prune_cache()
+        self.assertFalse((self.cache / "loudness").exists())
+        self.assertEqual(self.get("/api/loudness?file=A.mp4")[0], 404)
 
-    def test_delete_removes_video_sidecar_and_cache(self) -> None:
+    def test_delete_removes_video_and_sidecar(self) -> None:
         path = self.add_session("A.mp4", sidecar={"game": "A", "highlights": []})
-        cache_file = self.cache / "loudness" / "A.mp4.1.2.u8"
-        cache_file.parent.mkdir(parents=True)
-        cache_file.write_bytes(b"x")
         status, body = self.post("/api/delete", {"file": "A.mp4"})
         self.assertEqual((status, body), (200, {"ok": True}))
         self.assertFalse(path.exists())
         self.assertFalse(path.with_suffix(".highlights.json").exists())
-        self.assertFalse(cache_file.exists())
 
     def test_delete_refuses_recording_and_outside_files(self) -> None:
         live = self.add_session("Video_live.mp4", old=False)

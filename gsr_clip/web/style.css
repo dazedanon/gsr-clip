@@ -208,8 +208,7 @@ input::placeholder { color: var(--muted); opacity: .75; }
   touch-action: none;
 }
 .strip { position: absolute; inset: 0; display: flex; overflow: hidden; border-radius: 5px; pointer-events: none; }
-.strip img { flex: 1; min-width: 0; height: 100%; object-fit: cover; opacity: .5; }
-.ov-wave { position: absolute; left: 0; bottom: 0; width: 100%; height: 18px; pointer-events: none; }
+.strip img { flex: 1; min-width: 0; height: 100%; object-fit: cover; opacity: .9; }
 .ov-sel {
   position: absolute; top: 0; bottom: 0; min-width: 2px;
   background: rgba(78, 161, 255, .35);
@@ -226,7 +225,7 @@ input::placeholder { color: var(--muted); opacity: .75; }
 .ruler { display: block; width: 100%; height: 16px; }
 .zt {
   position: relative;
-  height: 70px;
+  height: 84px;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -234,12 +233,11 @@ input::placeholder { color: var(--muted); opacity: .75; }
   touch-action: none;
 }
 .zt.panning { cursor: grabbing; }
-.zt-wave { position: absolute; left: 0; top: 6px; width: 100%; height: calc(100% - 12px); pointer-events: none; }
-.zt-status { position: absolute; left: 10px; top: 4px; font-size: 11px; color: var(--muted); pointer-events: none; }
+.zt-strip { position: absolute; inset: 0; overflow: hidden; border-radius: 6px; pointer-events: none; }
+.zt-strip img { position: absolute; top: 0; height: 100%; object-fit: cover; border-left: 1px solid rgba(0, 0, 0, .6); }
 .dim { position: absolute; top: 0; bottom: 0; background: rgba(8, 10, 14, .55); pointer-events: none; }
 .sel-band {
   position: absolute; top: 0; bottom: 0;
-  background: rgba(78, 161, 255, .20);
   border-left: 2px solid var(--accent); border-right: 2px solid var(--accent);
   pointer-events: none;
 }

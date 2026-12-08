@@ -1,8 +1,8 @@
 "use strict";
 
-// gsr-clip trimmer: a whole-session overview (filmstrip, loudness, hover
-// preview) above a zoomable trim track with In/Out handles, and a side panel
-// with the selection, the session's highlights, export and its clips.
+// gsr-clip trimmer: a whole-session overview (filmstrip, hover preview) above
+// a zoomable filmstrip track with In/Out handles, and a side panel with the
+// selection, the session's highlights, export and its clips.
 
 const $ = (s) => document.querySelector(s);
 const video = $("#video");
@@ -29,8 +29,6 @@ const S = {
   hl: null,                // index of the highlight the selection came from
   label: null,             // export label when the selection came from a highlight
   view: { start: 0, end: 0 },
-  peaks: null,             // Uint8Array loudness envelope
-  binSec: 0.05,
   loadToken: 0,            // bumps on every session switch
   previewing: false,
   sizeMb: null,            // clip size: null = original quality, NaN = unusable custom size
@@ -247,7 +245,6 @@ function openSession(s) {
   S.sel = null;
   S.hl = null;
   S.label = null;
-  S.peaks = null;
   S.clips = [];
   S.clipsKey = null;
   document.querySelectorAll(".session").forEach((n) => n.classList.toggle("active", n.dataset.name === s.name));
@@ -279,8 +276,6 @@ function openSession(s) {
   loadClips();
   buildFilmstrip();
   setView(0, DEFAULT_SPAN);
-  drawOverviewWave();
-  loadLoudness(S.loadToken);
 }
 
 function closeSession(message) {
@@ -421,26 +416,7 @@ function jumpTo(t) {
   scrubTo(t);
 }
 
-// --------------------------------------------------------------- loudness
-async function loadLoudness(token) {
-  $("#zt-status").textContent = "Reading audio levels…";
-  while (token === S.loadToken) {
-    let res;
-    try { res = await fetch(`/api/loudness?file=${encodeURIComponent(S.cur.name)}`); } catch (e) { return; }
-    if (token !== S.loadToken) return;
-    if (res.status === 200) {
-      S.binSec = parseFloat(res.headers.get("X-Bin-Seconds")) || 0.05;
-      S.peaks = new Uint8Array(await res.arrayBuffer());
-      $("#zt-status").textContent = S.peaks.length ? "" : "No audio track";
-      drawOverviewWave();
-      drawZoom();
-      return;
-    }
-    if (res.status !== 202) { $("#zt-status").textContent = ""; return; }
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-}
-
+// A 2D context drawing ``canvas`` at the screen's pixel density, cleared.
 function prepCanvas(canvas) {
   const r = canvas.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
@@ -452,27 +428,67 @@ function prepCanvas(canvas) {
   return [ctx, r.width, r.height];
 }
 
-// Peak level per pixel column for [t0, t1).
-function columns(t0, t1, n) {
-  const out = new Float32Array(n);
-  if (!S.peaks || !S.peaks.length) return out;
-  const b = S.binSec;
-  for (let x = 0; x < n; x++) {
-    const a = Math.floor((t0 + ((t1 - t0) * x) / n) / b);
-    const z = Math.max(a + 1, Math.floor((t0 + ((t1 - t0) * (x + 1)) / n) / b));
-    let m = 0;
-    for (let i = Math.max(0, a); i < Math.min(z, S.peaks.length); i++) if (S.peaks[i] > m) m = S.peaks[i];
-    out[x] = m / 255;
+// --------------------------------------------------------- zoom filmstrip
+// Frames for the zoomed window. Tiles sit on a fixed time grid, so panning
+// keeps the frames already loaded and fetches only those scrolling in. The
+// grid step grows from one frame by factors of √2, which keeps every tile
+// close to a 16:9 frame at any zoom. Frames load a few at a time, nearest the
+// middle first, and a tile that leaves the view before its turn is never
+// fetched, so fast zooming doesn't queue up work for frames nobody sees.
+const STRIP_PARALLEL = 4;
+const strip = { key: "", tiles: new Map(), loading: 0 };
+
+function drawStrip() {
+  const box = $("#zt-strip");
+  const w = box.clientWidth, h = box.clientHeight;
+  if (!S.cur || !S.dur || !w || !h) return;
+  const { start, end } = S.view;
+  const pps = w / (end - start);
+  let step = frame();
+  while (step * pps < (h * 16) / 9) step *= Math.SQRT2;
+  const key = `${S.cur.name}/${S.cur.version}/${step}`;
+  if (key !== strip.key) {
+    strip.key = key;
+    strip.tiles.clear();
+    box.replaceChildren();
   }
-  return out;
+  const k0 = Math.floor(start / step), k1 = Math.ceil(end / step);
+  for (const [k, img] of strip.tiles) {
+    if (k < k0 || k >= k1) { img.remove(); strip.tiles.delete(k); }
+  }
+  for (let k = k0; k < k1; k++) {
+    let img = strip.tiles.get(k);
+    if (!img) {
+      img = el("img");
+      img.alt = "";
+      img.draggable = false;
+      img.dataset.t = clamp((k + 0.5) * step, 0, Math.max(0, S.dur - 0.05));
+      strip.tiles.set(k, img);
+      box.append(img);
+    }
+    img.style.left = `${(k * step - start) * pps}px`;
+    img.style.width = `${step * pps}px`;
+  }
+  loadStrip();
 }
 
-function drawOverviewWave() {
-  const [ctx, w, h] = prepCanvas($("#ov-wave"));
-  if (!S.peaks || !S.dur) return;
-  const cols = columns(0, S.dur, Math.floor(w));
-  ctx.fillStyle = "rgba(255, 180, 84, .85)";
-  cols.forEach((v, x) => { if (v > 0) ctx.fillRect(x, h - v * h, 1, v * h); });
+function loadStrip() {
+  if (!S.cur) return;
+  const mid = (S.view.start + S.view.end) / 2;
+  // Wide enough for the widest tile (√2 × a 16:9 frame) on this screen,
+  // rounded so every zoom level asks the server for the same few sizes.
+  const tall = $("#zt-strip").clientHeight * (window.devicePixelRatio || 1);
+  const width = Math.min(640, 160 * Math.ceil((tall * 16 / 9) * Math.SQRT2 / 160));
+  while (strip.loading < STRIP_PARALLEL) {
+    let next = null;
+    for (const img of strip.tiles.values()) {
+      if (!img.getAttribute("src") && (!next || Math.abs(img.dataset.t - mid) < Math.abs(next.dataset.t - mid))) next = img;
+    }
+    if (!next) return;
+    strip.loading++;
+    next.onload = next.onerror = () => { strip.loading--; loadStrip(); };
+    next.src = thumbUrl(+next.dataset.t, width);
+  }
 }
 
 // ------------------------------------------------------------- zoom track
@@ -530,13 +546,7 @@ function drawZoom() {
       rc.fillText(label, clamp(x - tw / 2, 0, rw - tw), 0);
     }
   }
-  // Loudness
-  const [zc, zw, zh] = prepCanvas($("#zt-wave"));
-  if (S.peaks && S.peaks.length) {
-    const cols = columns(start, end, Math.floor(zw));
-    zc.fillStyle = "rgba(139, 147, 161, .75)";
-    cols.forEach((v, x) => { if (v > 0) { const hh = Math.max(1, v * zh); zc.fillRect(x, (zh - hh) / 2, 1, hh); } });
-  }
+  drawStrip();
   $("#zoom-span").textContent = end - start >= S.dur - 0.01 ? "All" : fmtSpan(end - start);
 }
 
@@ -856,7 +866,7 @@ function render() {
   renderMarks($("#zt-marks"), S.view.start, S.view.end);
   for (const id of ["#zt-sel", "#handle-in", "#handle-out", "#zt-dim-l", "#zt-dim-r"]) $(id).classList.toggle("hidden", !sel);
   if (sel) {
-    const a = clamp(pctView(sel.in), -1, 101), b = clamp(pctView(sel.out), -1, 101);
+    const a = clamp(pctView(sel.in), 0, 100), b = clamp(pctView(sel.out), 0, 100);
     $("#zt-dim-l").style.left = "0"; $("#zt-dim-l").style.width = Math.max(0, a) + "%";
     $("#zt-dim-r").style.left = Math.min(100, b) + "%"; $("#zt-dim-r").style.right = "0";
     $("#zt-sel").style.left = a + "%"; $("#zt-sel").style.width = (b - a) + "%";
@@ -1210,7 +1220,6 @@ function layout() {
     const tiles = clamp(Math.round(ov.clientWidth / (ov.clientHeight * 16 / 9)), 4, 40);
     if (String(tiles) !== $("#ov-strip").dataset.tiles) buildFilmstrip();
     setView(S.view.start, S.view.end);
-    drawOverviewWave();
   });
 }
 window.addEventListener("resize", layout);
