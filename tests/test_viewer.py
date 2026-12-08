@@ -264,6 +264,20 @@ class ViewerApiTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertLessEqual(body["size"], 0.5 * 1024 * 1024)
 
+    def test_delete_only_takes_recordings(self) -> None:
+        self.add_session("A.mp4", sidecar={"highlights": []})
+        sidecar = self.sessions / "A.highlights.json"
+        junk = self.sessions / "notes.txt"
+        junk.write_text("keep me")
+        age(sidecar, 3600)
+        age(junk, 3600)
+        for name in ("A.highlights.json", "notes.txt"):
+            status, _ = self.post("/api/delete", {"file": name})
+            self.assertEqual(status, 400, name)
+        self.assertTrue(sidecar.exists())
+        self.assertTrue(junk.exists())
+        self.assertEqual(self.get("/video/notes.txt")[0], 404)
+
     def test_other_sites_cannot_post(self) -> None:
         # A page on another site (or a DNS-rebound name for 127.0.0.1) must not
         # be able to delete, export or open files through the viewer.

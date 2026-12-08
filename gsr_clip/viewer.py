@@ -67,8 +67,13 @@ class Library:
 
     # ------------------------------------------------------------- lookup
     def session_file(self, name: str) -> Path | None:
-        """Resolve a session filename to a path inside the sessions dir."""
-        return _inside(self.sessions_dir, name)
+        """Resolve a session recording's filename to its path in the sessions dir.
+
+        Only recordings (``*.mp4``, as listed by ``sessions``) resolve, so no
+        endpoint can serve, cut or delete a sidecar or any other file there.
+        """
+        path = _inside(self.sessions_dir, name)
+        return path if path is not None and path.suffix == ".mp4" else None
 
     def is_recording(self, path: Path) -> bool:
         try:
