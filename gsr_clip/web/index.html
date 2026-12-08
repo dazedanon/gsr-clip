@@ -11,6 +11,11 @@
   <aside id="sidebar">
     <h1>gsr-clip</h1>
     <div id="session-list" class="session-list"></div>
+    <div id="storage" class="storage hidden">
+      <div class="line"><span>Storage</span><span id="storage-used"></span></div>
+      <div class="meter"><i id="storage-bar"></i></div>
+      <div id="storage-note" class="note"></div>
+    </div>
   </aside>
 
   <main id="main">
@@ -25,86 +30,115 @@
         <button id="delete-session" class="ghost danger">Delete session&hellip;</button>
       </header>
 
-      <div class="video-box">
-        <video id="video" preload="metadata"></video>
-        <div id="video-msg" class="video-msg hidden"></div>
-      </div>
-
-      <div id="timeline" class="tl">
-        <div class="tl-row">
-          <span class="hint">Whole session &middot; hover to preview, click or drag to jump</span>
-          <span id="ov-dur" class="hint"></span>
-        </div>
-        <div id="ov" class="ov">
-          <div id="ov-strip" class="strip"></div>
-          <canvas id="ov-wave" class="ov-wave"></canvas>
-          <div id="ov-marks"></div>
-          <div id="ov-sel" class="ov-sel hidden"></div>
-          <div id="ov-view" class="ov-view"></div>
-          <div id="ov-ph" class="ph thin"></div>
-          <div id="ov-hover" class="hover-line hidden"></div>
-          <div id="ov-tip" class="hover-tip hidden"><img id="ov-tip-img" alt="" /><span id="ov-tip-time"></span></div>
-        </div>
-
-        <div class="tl-row zoom-row">
-          <span id="zoom-hint" class="hint"></span>
-          <div class="zoomctl">
-            <button id="zoom-out" title="Zoom out (-)">&minus;</button>
-            <b id="zoom-span"></b>
-            <button id="zoom-in" title="Zoom in (+)">+</button>
-            <button id="zoom-fit" title="Fit the selection (F)">Fit selection</button>
+      <div class="work">
+        <div class="center">
+          <div class="video-box">
+            <video id="video" preload="metadata"></video>
+            <div id="video-msg" class="video-msg hidden"></div>
           </div>
-        </div>
-        <canvas id="ruler" class="ruler"></canvas>
-        <div id="zt" class="zt">
-          <canvas id="zt-wave" class="zt-wave"></canvas>
-          <span id="zt-status" class="zt-status"></span>
-          <div id="zt-dim-l" class="dim"></div>
-          <div id="zt-dim-r" class="dim"></div>
-          <div id="zt-sel" class="sel-band"></div>
-          <div id="zt-marks"></div>
-          <div id="zt-hover" class="hover-line hidden"><span id="zt-hover-time"></span></div>
-          <div id="zt-ph" class="ph"></div>
-          <div id="handle-in" class="handle" data-edge="in" title="In point - drag to trim"></div>
-          <div id="handle-out" class="handle" data-edge="out" title="Out point - drag to trim"></div>
-        </div>
-      </div>
 
-      <div id="bar" class="bar">
-        <div class="grp">
-          <button id="go-in" class="icon" title="Jump to In ([)">&#8676;</button>
-          <button id="frame-back" class="icon" title="Back one frame (,)">&lsaquo;</button>
-          <button id="play" class="icon play" title="Play / pause (Space)">&#9654;</button>
-          <button id="frame-fwd" class="icon" title="Forward one frame (.)">&rsaquo;</button>
-          <button id="go-out" class="icon" title="Jump to Out (])">&#8677;</button>
-          <span id="now" class="now"></span>
-        </div>
-        <span class="sep"></span>
-        <div class="grp">
-          <div class="mark">
-            <button id="set-in" title="Set In to the playhead (I)">In</button>
-            <input id="in-time" class="time" aria-label="In time" spellcheck="false" placeholder="&ndash;" title="Type a time like 1:02:03.5 and press Enter" />
+          <div id="timeline" class="tl">
+            <div class="tl-row">
+              <span class="hint">Whole session &middot; hover to preview, click or drag to jump</span>
+              <span id="ov-dur" class="hint"></span>
+            </div>
+            <div id="ov" class="ov">
+              <div id="ov-strip" class="strip"></div>
+              <canvas id="ov-wave" class="ov-wave"></canvas>
+              <div id="ov-marks"></div>
+              <div id="ov-sel" class="ov-sel hidden"></div>
+              <div id="ov-view" class="ov-view"></div>
+              <div id="ov-ph" class="ph thin"></div>
+              <div id="ov-hover" class="hover-line hidden"></div>
+              <div id="ov-tip" class="hover-tip hidden"><img id="ov-tip-img" alt="" /><span id="ov-tip-time"></span></div>
+            </div>
+
+            <div class="tl-row zoom-row">
+              <span id="zoom-hint" class="hint"></span>
+              <div class="zoomctl">
+                <button id="zoom-out" title="Zoom out (-)">&minus;</button>
+                <b id="zoom-span"></b>
+                <button id="zoom-in" title="Zoom in (+)">+</button>
+                <button id="zoom-fit" title="Fit the selection (F)">Fit selection</button>
+              </div>
+            </div>
+            <canvas id="ruler" class="ruler"></canvas>
+            <div id="zt" class="zt">
+              <canvas id="zt-wave" class="zt-wave"></canvas>
+              <span id="zt-status" class="zt-status"></span>
+              <div id="zt-dim-l" class="dim"></div>
+              <div id="zt-dim-r" class="dim"></div>
+              <div id="zt-sel" class="sel-band"></div>
+              <div id="zt-marks"></div>
+              <div id="zt-hover" class="hover-line hidden"><span id="zt-hover-time"></span></div>
+              <div id="zt-ph" class="ph"></div>
+              <div id="handle-in" class="handle" data-edge="in" title="In point - drag to trim"></div>
+              <div id="handle-out" class="handle" data-edge="out" title="Out point - drag to trim"></div>
+            </div>
           </div>
-          <div class="mark">
-            <button id="set-out" title="Set Out to the playhead (O)">Out</button>
-            <input id="out-time" class="time" aria-label="Out time" spellcheck="false" placeholder="&ndash;" title="Type a time like 1:02:33 and press Enter" />
+
+          <div id="bar" class="bar">
+            <div class="grp">
+              <button id="go-in" class="icon" title="Jump to In ([)">&#8676;</button>
+              <button id="frame-back" class="icon" title="Back one frame (,)">&lsaquo;</button>
+              <button id="play" class="icon play" title="Play / pause (Space)">&#9654;</button>
+              <button id="frame-fwd" class="icon" title="Forward one frame (.)">&rsaquo;</button>
+              <button id="go-out" class="icon" title="Jump to Out (])">&#8677;</button>
+              <span class="clock"><span id="now"></span><span id="dur" class="of"></span></span>
+            </div>
+            <span class="sep"></span>
+            <div class="vol">
+              <button id="mute" class="icon bare" title="Mute (M)" aria-label="Mute">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path class="spk" d="M2 6h3l4-3v10L5 10H2z" /><path class="wave" d="M11 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6 6 0 0 1 0 9" /><path class="x" d="M11 6l4 4M15 6l-4 4" /></svg>
+              </button>
+              <input id="volume" type="range" min="0" max="1" step="0.05" aria-label="Volume" title="Volume" />
+            </div>
+            <div id="speed" class="seg" role="group" aria-label="Playback speed" title="Playback speed, also for Preview">
+              <button data-rate="0.5">&frac12;&times;</button><button data-rate="1">1&times;</button><button data-rate="2">2&times;</button><button data-rate="4">4&times;</button>
+            </div>
+            <span class="grow"></span>
+            <button id="keys-open" class="icon" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
           </div>
-          <span id="sel-dur" class="seldur"></span>
-          <button id="preview" title="Play the selection (P)">&#9654; Preview</button>
+          <div class="foot"><span id="status" class="status"></span></div>
         </div>
-        <div class="grp">
-          <label class="field" title="Leave blank for a lossless copy. A number re-encodes the clip to fit that size (bitrate and resolution change, frame rate does not).">
-            Max size
-            <input type="text" inputmode="decimal" id="target-mb" class="mb" aria-label="Max size in MB" placeholder="lossless" />
-            MB
-          </label>
-          <span id="est" class="est"></span>
-          <button id="export" class="primary" title="Export the selection (E)">Export clip</button>
-        </div>
-      </div>
-      <div class="foot">
-        <span class="keys">Space play &middot; &larr;/&rarr; 1 s &middot; Shift+&larr;/&rarr; 10 s &middot; , . frame &middot; I / O set In/Out &middot; [ ] jump &middot; P preview &middot; E export &middot; scroll the zoomed track to zoom</span>
-        <span id="status" class="status"></span>
+
+        <aside class="panel">
+          <section class="card">
+            <h4>Selection <span id="sel-dur" class="seldur"></span></h4>
+            <div class="mark">
+              <button id="set-in" title="Set In to the playhead (I)">In</button>
+              <input id="in-time" class="time" aria-label="In time" spellcheck="false" placeholder="press I at the start" title="Type a time like 1:02:03.5 and press Enter" />
+            </div>
+            <div class="mark">
+              <button id="set-out" title="Set Out to the playhead (O)">Out</button>
+              <input id="out-time" class="time" aria-label="Out time" spellcheck="false" placeholder="press O at the end" title="Type a time like 1:02:33 and press Enter" />
+            </div>
+            <button id="preview" title="Play the selection (P)">&#9654; Preview selection</button>
+          </section>
+
+          <section class="card shrink">
+            <h4>Highlights <span id="hl-count"></span></h4>
+            <div id="hl-list" class="list"></div>
+          </section>
+
+          <section class="card">
+            <h4>Export <span id="est" class="est"></span></h4>
+            <div id="size-seg" class="seg sizes" role="group" aria-label="Clip size">
+              <button data-mb="" title="Copy the frames as they are: full quality, no re-encode">Original</button><button data-mb="10" title="Re-encode to fit 10 MB">10 MB</button><button data-mb="25" title="Re-encode to fit 25 MB">25 MB</button><button data-mb="50" title="Re-encode to fit 50 MB">50 MB</button>
+              <input type="text" inputmode="decimal" id="target-mb" class="mb" aria-label="Custom size in MB" placeholder="Custom size in MB" title="Re-encode to fit this many MB (bitrate and resolution change, frame rate does not)" />
+            </div>
+            <button id="export" class="primary" title="Export the selection (E)">Export clip</button>
+            <div id="export-run" class="export-run hidden">
+              <div class="progress"><i id="export-bar"></i></div>
+              <div class="row"><span id="export-text"></span><button id="export-cancel" class="ghost">Cancel</button></div>
+            </div>
+          </section>
+
+          <section class="card shrink">
+            <h4>Clips from this session <span class="hint-h">drag into a folder</span></h4>
+            <div id="clip-list" class="list"></div>
+          </section>
+        </aside>
       </div>
     </section>
   </main>
@@ -117,6 +151,28 @@
         <button id="modal-cancel">Cancel</button>
         <button id="modal-ok" class="danger-solid">Delete</button>
       </div>
+    </div>
+  </div>
+
+  <div id="keys" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="keys-title">
+    <div class="modal-card keys-card">
+      <h3 id="keys-title">Keyboard shortcuts</h3>
+      <dl class="keys-list">
+        <dt><kbd>Space</kbd></dt><dd>Play / pause</dd>
+        <dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back / forward 1 s</dd>
+        <dt><kbd>Shift</kbd> + <kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Back / forward 10 s</dd>
+        <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>Back / forward one frame</dd>
+        <dt><kbd>I</kbd> <kbd>O</kbd></dt><dd>Set In / Out at the playhead</dd>
+        <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Jump to In / Out</dd>
+        <dt><kbd>P</kbd></dt><dd>Preview the selection</dd>
+        <dt><kbd>E</kbd></dt><dd>Export the selection</dd>
+        <dt><kbd>F</kbd></dt><dd>Zoom to fit the selection</dd>
+        <dt><kbd>+</kbd> <kbd>&minus;</kbd></dt><dd>Zoom in / out</dd>
+        <dt><kbd>M</kbd></dt><dd>Mute</dd>
+        <dt><kbd>?</kbd></dt><dd>This list</dd>
+      </dl>
+      <p>On the zoomed track: scroll to zoom, drag to pan, drag the blue handles to trim.</p>
+      <div class="modal-actions"><button id="keys-close">Close</button></div>
     </div>
   </div>
 

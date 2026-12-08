@@ -1,7 +1,8 @@
 "use strict";
 
 // gsr-clip trimmer: a whole-session overview (filmstrip, loudness, hover
-// preview) above a zoomable trim track with In/Out handles.
+// preview) above a zoomable trim track with In/Out handles, and a side panel
+// with the selection, the session's highlights, export and its clips.
 
 const $ = (s) => document.querySelector(s);
 const video = $("#video");
@@ -12,7 +13,10 @@ const MIN_SPAN = 2;          // narrowest zoom window (s)
 const DEFAULT_SPAN = 120;    // zoom window when a session opens (s)
 const DEFAULT_CLIP = 30;     // length of a selection started with I or O (s)
 const REFRESH_MS = 30000;    // session list refresh; also keeps the server alive
+const MARK_GAP_PX = 12;      // highlights closer than this on a track share one marker
 const SIZE_KEY = "gsr-clip.targetMb";
+const VOLUME_KEY = "gsr-clip.volume";
+const MUTED_KEY = "gsr-clip.muted";
 
 const S = {
   cfg: { highlight_pre: 10, highlight_post: 2 },
@@ -22,13 +26,18 @@ const S = {
   dur: 0,
   fps: 60,
   sel: null,               // { in, out } or null
+  hl: null,                // index of the highlight the selection came from
   label: null,             // export label when the selection came from a highlight
   view: { start: 0, end: 0 },
   peaks: null,             // Uint8Array loudness envelope
   binSec: 0.05,
   loadToken: 0,            // bumps on every session switch
   previewing: false,
-  exporting: false,
+  sizeMb: null,            // clip size: null = original quality, NaN = unusable custom size
+  job: null,               // the running export, as /api/export reports it
+  clips: [],               // the open session's clips
+  clipsKey: null,          // what the clip list shows (null: not loaded yet)
+  newClips: new Set(),     // clips exported from this page
 };
 
 // ---------------------------------------------------------------- helpers
@@ -83,6 +92,15 @@ function fmtWhen(epoch) {
 }
 
 function esc(str) { const d = document.createElement("div"); d.textContent = str; return d.innerHTML; }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// An element with a class and (escaped) text.
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
 
 function setStatus(html, kind) {
   const el = $("#status");
@@ -140,6 +158,8 @@ async function loadSessions() {
   try { sessions = await (await fetch("/api/sessions")).json(); } catch (e) { return; }
   const key = JSON.stringify(sessions.map((s) => [s.name, s.version, s.state, s.highlights.length]));
   S.sessions = sessions;
+  loadStorage();
+  if (S.cur && !S.job) loadClips();
   if (key === S.listKey) { tickRecording(); return; }
   S.listKey = key;
   renderList();
@@ -178,21 +198,36 @@ function renderList() {
 }
 
 function sessionCard(s) {
-  const el = document.createElement("div");
-  el.className = "session" + (s.state !== "ready" ? " " + s.state : "") + (S.cur && S.cur.name === s.name ? " active" : "");
-  el.dataset.name = s.name;
+  const card = el("div", "session" + (s.state !== "ready" ? " " + s.state : "") + (S.cur && S.cur.name === s.name ? " active" : ""));
+  card.dataset.name = s.name;
+  const thumb = el("div", "thumb");
+  card.append(thumb);
   if (s.state === "recording") {
-    el.title = "Still recording - it can be trimmed once the game closes.";
-    el.innerHTML = `<div class="row1"><span class="rec-dot"></span><span>Recording now</span><span class="dur" data-since="${s.start}"></span></div>
-      <div class="sub"><span>${fmtWhen(s.start)}</span><span>${fmtSize(s.size)}</span></div>`;
-    return el;
+    card.title = "Still recording - it can be trimmed once the game closes.";
+    const since = el("span", "len dur");
+    since.dataset.since = s.start;
+    thumb.append(el("span", "rec-dot"), since);
+    const sub = el("div", "sub");
+    sub.append(el("span", null, fmtWhen(s.start)), el("span", null, fmtSize(s.size)));
+    card.append(el("div", "row1", "Recording now"), sub);
+    return card;
   }
-  const stars = s.highlights.length ? `${s.highlights.length} ★` : "";
-  const dur = s.state === "broken" ? "unreadable" : fmt(s.duration, 0);
-  el.innerHTML = `<div class="row1"><span>${fmtWhen(s.start)}</span><span class="dur">${dur}</span></div>
-    <div class="sub"><span>${fmtSize(s.size)}</span><span class="badge">${stars}</span></div>`;
-  el.addEventListener("click", () => openSession(s));
-  return el;
+  if (s.state === "broken") {
+    thumb.append(el("span", "bad", "!"));
+  } else {
+    const img = el("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.src = `/api/thumb?file=${encodeURIComponent(s.name)}&t=${(s.duration * 0.3).toFixed(2)}&w=128&v=${s.version}`;
+    thumb.append(img, el("span", "len", fmt(s.duration, 0)));
+  }
+  const sub = el("div", "sub");
+  sub.append(el("span", null, fmtSize(s.size)),
+    el("span", "badge", s.state === "broken" ? "unreadable" : s.highlights.length ? `${s.highlights.length} ★` : ""));
+  card.append(el("div", "row1", fmtWhen(s.start)), sub);
+  card.title = `${s.game}, ${fmtWhen(s.start)}`;
+  card.addEventListener("click", () => openSession(s));
+  return card;
 }
 
 function tickRecording() {
@@ -210,8 +245,11 @@ function openSession(s) {
   S.dur = s.duration || 0;
   S.fps = s.fps || 60;
   S.sel = null;
+  S.hl = null;
   S.label = null;
   S.peaks = null;
+  S.clips = [];
+  S.clipsKey = null;
   document.querySelectorAll(".session").forEach((n) => n.classList.toggle("active", n.dataset.name === s.name));
   $("#empty").classList.add("hidden");
   $("#player-wrap").classList.remove("hidden");
@@ -226,8 +264,7 @@ function openSession(s) {
   setStatus("");
 
   const broken = s.state !== "ready";
-  $("#timeline").classList.toggle("hidden", broken);
-  $("#bar").classList.toggle("hidden", broken);
+  for (const id of ["#timeline", "#bar", ".panel"]) $(id).classList.toggle("hidden", broken);
   $("#video-msg").classList.toggle("hidden", !broken);
   if (broken) {
     video.removeAttribute("src");
@@ -236,7 +273,10 @@ function openSession(s) {
     return;
   }
   video.src = `/video/${encodeURIComponent(s.name)}`;
-  buildMarkers();
+  $("#dur").textContent = ` / ${fmt(S.dur, 0)}`;
+  renderHighlights();
+  $("#clip-list").replaceChildren();
+  loadClips();
   buildFilmstrip();
   setView(0, DEFAULT_SPAN);
   drawOverviewWave();
@@ -283,19 +323,42 @@ function buildFilmstrip() {
   strip.dataset.tiles = n;
 }
 
-function buildMarkers() {
-  for (const id of ["#ov-marks", "#zt-marks"]) {
-    const wrap = $(id);
-    wrap.innerHTML = "";
-    S.cur.highlights.forEach((h, i) => {
-      const m = document.createElement("div");
-      m.className = "hmark";
-      m.dataset.t = h.time;
-      m.title = `${h.label} at ${fmt(h.time, 1)} - click to select the ${S.cfg.highlight_pre}s before it`;
+// Highlight markers on a track showing [t0, t1]. Highlights too close to tell
+// apart there share one numbered marker, which zooms in on them when clicked.
+function renderMarks(wrap, t0, t1) {
+  const hs = S.cur.highlights;
+  const pxPerSec = wrap.parentElement.clientWidth / (t1 - t0 || 1);
+  const groups = [];
+  for (const i of hs.map((_, i) => i).sort((a, b) => hs[a].time - hs[b].time)) {
+    const g = groups[groups.length - 1];
+    if (g && (hs[i].time - hs[g[g.length - 1]].time) * pxPerSec < MARK_GAP_PX) g.push(i);
+    else groups.push([i]);
+  }
+  const key = S.loadToken + ":" + groups.map((g) => g.join(",")).join("|");
+  if (wrap.dataset.key !== key) {
+    wrap.dataset.key = key;
+    wrap.replaceChildren(...groups.map((g) => {
+      const first = hs[g[0]].time, last = hs[g[g.length - 1]].time;
+      const m = el("div", g.length > 1 ? "hmark multi" : "hmark", g.length > 1 ? String(g.length) : null);
+      m.dataset.t = (first + last) / 2;
+      m.dataset.ids = g.join(",");
+      m.title = g.length > 1
+        ? `${g.length} highlights, ${fmt(first, 1)} to ${fmt(last, 1)} - click to zoom in on them`
+        : `${hs[g[0]].label} at ${fmt(first, 1)} - click to select it`;
       m.addEventListener("pointerdown", (e) => e.stopPropagation());
-      m.addEventListener("click", (e) => { e.stopPropagation(); selectHighlight(i); });
-      wrap.appendChild(m);
-    });
+      m.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (g.length === 1) { selectHighlight(g[0]); return; }
+        const pad = Math.max(4, (last - first) * 0.4);
+        setView(first - pad, last + pad);
+      });
+      return m;
+    }));
+  }
+  const viewTime = wrap.id === "zt-marks";
+  for (const m of wrap.children) {
+    place(m, +m.dataset.t, viewTime);
+    m.classList.toggle("on", S.hl != null && m.dataset.ids.split(",").includes(String(S.hl)));
   }
 }
 
@@ -590,6 +653,7 @@ function setEdge(edge, t, dragging = false) {
     return false;
   }
   S.sel = sel;
+  S.hl = null;
   S.label = null;
   render();
   return true;
@@ -608,10 +672,32 @@ function selectHighlight(i) {
   const h = S.cur.highlights[i];
   stopPreview();
   S.sel = { in: snapIn(h.time - S.cfg.highlight_pre), out: snapOut(h.time + S.cfg.highlight_post) };
+  S.hl = i;
   S.label = `h${i + 1}`;
   fitSelection();
   seek(S.sel.in);
 }
+
+function renderHighlights() {
+  const hs = S.cur.highlights;
+  $("#hl-count").textContent = hs.length || "";
+  const list = $("#hl-list");
+  if (!hs.length) {
+    list.replaceChildren(el("div", "list-note", "No highlights in this session. Mark moments with the highlight hotkey while you play."));
+    return;
+  }
+  list.replaceChildren(...hs.map((h, i) => {
+    const row = el("div", "hl-item");
+    row.dataset.i = i;
+    row.title = `Select ${S.cfg.highlight_pre} s before to ${S.cfg.highlight_post} s after it`;
+    row.append(el("span", "star", "★"), el("span", "lbl", h.label || `Highlight ${i + 1}`), el("span", "t", fmt(h.time, 1)));
+    return row;
+  }));
+}
+$("#hl-list").addEventListener("click", (e) => {
+  const row = e.target.closest(".hl-item");
+  if (row && S.dur) selectHighlight(+row.dataset.i);
+});
 
 for (const [id, edge] of [["#in-time", "in"], ["#out-time", "out"]]) {
   const input = $(id);
@@ -691,7 +777,7 @@ function startPreview() {
   if (!S.sel) return;
   if (S.previewing) { video.pause(); stopPreview(); return; }
   S.previewing = true;
-  $("#preview").textContent = "■ Stop";
+  $("#preview").textContent = "■ Stop preview";
   seek(S.sel.in);
   if (S.sel.in < S.view.start || S.sel.out > S.view.end) fitSelection();
   video.play();
@@ -699,7 +785,7 @@ function startPreview() {
 function stopPreview() {
   if (!S.previewing) return;
   S.previewing = false;
-  $("#preview").innerHTML = "&#9654; Preview";
+  $("#preview").innerHTML = "&#9654; Preview selection";
 }
 
 // Stop a preview at Out. Returns true when it did.
@@ -765,9 +851,9 @@ function render() {
   vw.classList.toggle("hidden", span() >= S.dur - 0.01);
   $("#ov-sel").classList.toggle("hidden", !sel);
   if (sel) { $("#ov-sel").style.left = pctAll(sel.in) + "%"; $("#ov-sel").style.width = (pctAll(sel.out) - pctAll(sel.in)) + "%"; }
-  for (const m of $("#ov-marks").children) place(m, +m.dataset.t, false);
+  renderMarks($("#ov-marks"), 0, S.dur);
   // zoom track
-  for (const m of $("#zt-marks").children) place(m, +m.dataset.t, true);
+  renderMarks($("#zt-marks"), S.view.start, S.view.end);
   for (const id of ["#zt-sel", "#handle-in", "#handle-out", "#zt-dim-l", "#zt-dim-r"]) $(id).classList.toggle("hidden", !sel);
   if (sel) {
     const a = clamp(pctView(sel.in), -1, 101), b = clamp(pctView(sel.out), -1, 101);
@@ -791,62 +877,212 @@ function render() {
   $("#ov-dur").textContent = fmt(S.dur, 0);
   for (const id of ["#preview", "#go-in", "#go-out"]) $(id).disabled = !sel;
   $("#zoom-fit").textContent = sel ? "Fit selection" : "Whole session";
-  $("#export").disabled = !sel || S.exporting;
-  updateEstimate();
+  for (const row of $("#hl-list").children) row.classList.toggle("on", S.hl != null && row.dataset.i === String(S.hl));
+  renderExport();
   renderPlayhead();
 }
 
 // ------------------------------------------------------------------ export
-function targetMb() {
-  const raw = $("#target-mb").value.trim();
-  if (!raw) return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? n : NaN;
+// The clip size: null for a lossless copy, else the MB to re-encode it to fit.
+// A preset button or a usable custom size is remembered; an unusable one is
+// not, and blocks export until it is fixed.
+function sizeOk(n) { return Number.isFinite(n) && n > 0 && n < 1e6; }
+
+function setSize(mb) {
+  S.sizeMb = mb;
+  if (mb === null) localStorage.removeItem(SIZE_KEY);
+  else if (sizeOk(mb)) localStorage.setItem(SIZE_KEY, String(mb));
+  render();
 }
 
-function updateEstimate() {
-  const t = targetMb();
+{
+  const saved = Number(localStorage.getItem(SIZE_KEY));
+  S.sizeMb = localStorage.getItem(SIZE_KEY) && sizeOk(saved) ? saved : null;
+  if (S.sizeMb === null) localStorage.removeItem(SIZE_KEY);
+}
+
+$("#size-seg").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  $("#target-mb").value = "";
+  setSize(b.dataset.mb === "" ? null : Number(b.dataset.mb));
+});
+$("#target-mb").addEventListener("input", () => {
+  const raw = $("#target-mb").value.trim();
+  setSize(raw === "" ? null : sizeOk(Number(raw)) ? Number(raw) : NaN);
+});
+$("#target-mb").addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.key === "Enter" || e.key === "Escape") $("#target-mb").blur();
+});
+$("#target-mb").addEventListener("blur", () => render());
+
+function renderExport() {
+  const mb = S.sizeMb;
+  let preset = false;
+  for (const b of $("#size-seg").querySelectorAll("button")) {
+    const on = b.dataset.mb === "" ? mb === null : Number(b.dataset.mb) === mb;
+    b.classList.toggle("on", on);
+    preset ||= on;
+  }
+  const custom = $("#target-mb");
+  custom.classList.toggle("on", !preset && sizeOk(mb));
+  custom.classList.toggle("bad", Number.isNaN(mb));
+  if (document.activeElement !== custom) custom.value = preset ? "" : sizeOk(mb) ? String(mb) : custom.value;
+
   const len = S.sel ? S.sel.out - S.sel.in : 0;
   let est = "";
-  if (Number.isNaN(t)) est = "not a size";
+  if (Number.isNaN(mb)) est = "not a size";
   else if (!S.sel) est = "";
-  else if (t == null) est = `≈ ${fmtSize((S.cur.size / S.dur) * len)}`;
+  else if (mb === null) est = `≈ ${fmtSize((S.cur.size / S.dur) * len)} · original`;
   else {
-    // Mirrors trim.transcode_clip: below ~2.5 Mbps of video it drops to 720p.
-    const kbps = (t * 8 * 1024 * 1024 * 0.96) / len / 1000 - 128;
-    est = `≤ ${t} MB · ${kbps < 2500 ? "720p" : "1080p"}`;
+    // Mirrors trim.resized_height: below 2.5 Mbps of video it drops to 720p.
+    const kbps = (mb * 8 * 1024 * 1024 * 0.96) / len / 1000 - 128;
+    est = `≤ ${mb} MB · ${kbps < 2500 ? "720p" : "1080p"}`;
   }
   $("#est").textContent = est;
-}
+  $("#est").style.color = Number.isNaN(mb) ? "var(--err)" : "";
 
-$("#target-mb").value = localStorage.getItem(SIZE_KEY) || "";
-$("#target-mb").addEventListener("input", () => {
-  localStorage.setItem(SIZE_KEY, $("#target-mb").value.trim());
-  updateEstimate();
-});
+  const running = !!S.job;
+  $("#export").classList.toggle("hidden", running);
+  $("#export").disabled = !S.sel || Number.isNaN(mb);
+  $("#export-run").classList.toggle("hidden", !running);
+  if (running) {
+    const pct = Math.floor((S.job.progress || 0) * 100);
+    $("#export-bar").style.width = pct + "%";
+    $("#export-text").textContent = `${S.job.lossless ? "Copying" : "Re-encoding"}… ${pct}%`;
+    $("#export-text").title = S.job.name;
+  }
+}
 
 async function doExport() {
-  if (!S.cur || !S.sel || S.exporting) return;
-  const target = targetMb();
-  if (Number.isNaN(target)) { setStatus("Max size must be a number of MB, or blank for lossless.", "err"); return; }
-  S.exporting = true;
-  const btn = $("#export");
-  btn.disabled = true;
-  btn.textContent = "Exporting…";
-  setStatus(target == null ? "Copying clip…" : `Re-encoding to fit ${target} MB…`, "busy");
-  const session = S.cur;
-  const body = { file: session.name, start: S.sel.in, end: S.sel.out, label: S.label || undefined };
-  if (target != null) body.target_mb = target;
-  const data = await postJson("/api/trim", body);
-  S.exporting = false;
-  btn.textContent = "Export clip";
+  if (!S.cur || !S.sel || S.job || Number.isNaN(S.sizeMb)) return;
+  const body = { file: S.cur.name, start: S.sel.in, end: S.sel.out, label: S.label || undefined };
+  if (S.sizeMb !== null) body.target_mb = S.sizeMb;
+  S.job = { name: "clip", progress: 0, lossless: S.sizeMb === null, state: "running" };
+  setStatus("");
   render();
-  if (!data.ok) { setStatus("Export failed: " + esc(data.error || "unknown error"), "err"); return; }
-  setStatus(`Saved <b>${esc(data.name)}</b> · ${fmtSize(data.size)} <button id="reveal-clip">Show in folder</button>`, "ok");
-  $("#reveal-clip").addEventListener("click", () => reveal("clip", data.name));
-  loadSessions();
+  const res = await postJson("/api/export", body);
+  if (!res.ok) {
+    S.job = null;
+    render();
+    setStatus("Export failed: " + esc(res.error || "unknown error"), "err");
+    return;
+  }
+  S.job = { ...res, lossless: S.job.lossless };
+  render();
+  let st = res;
+  while (st.state === "running") {
+    await sleep(250);
+    try {
+      const r = await fetch(`/api/export?id=${encodeURIComponent(res.id)}`);
+      st = await r.json();
+      if (!r.ok) throw new Error(st.error);
+    } catch (e) {
+      st = { state: "lost" };
+      break;
+    }
+    S.job = { ...st, lossless: S.job.lossless };
+    renderExport();
+  }
+  S.job = null;
+  render();
+  if (st.state === "done") {
+    S.newClips.add(st.name);
+    setStatus(`Saved <b>${esc(st.name)}</b> · ${fmtSize(st.size)} <button id="reveal-clip">Show in folder</button>`, "ok");
+    $("#reveal-clip").addEventListener("click", () => reveal("clip", st.name));
+  } else if (st.state === "cancelled") {
+    setStatus("Export cancelled.");
+  } else if (st.state === "failed") {
+    setStatus("Export failed: " + esc(st.error || "unknown error"), "err");
+  } else {
+    setStatus("Lost track of the export; the viewer may have stopped.", "err");
+  }
+  if (S.cur && S.cur.name === res.session) loadClips();
+  loadStorage();
 }
 $("#export").addEventListener("click", doExport);
+$("#export-cancel").addEventListener("click", () => {
+  if (S.job && S.job.id) postJson("/api/cancel", { id: S.job.id });
+});
+
+// ------------------------------------------------------------------- clips
+async function loadClips() {
+  const s = S.cur;
+  if (!s || s.state !== "ready") return;
+  let clips;
+  try {
+    const res = await fetch(`/api/clips?file=${encodeURIComponent(s.name)}`);
+    clips = res.ok ? await res.json() : [];
+  } catch (e) { return; }
+  if (S.cur !== s) return;
+  const key = JSON.stringify(clips.map((c) => [c.name, c.version]));
+  if (key === S.clipsKey) return;
+  S.clips = clips;
+  S.clipsKey = key;
+  renderClips();
+}
+
+const FOLDER_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4.5l1.5 1.5h7v8h-13z" /></svg>';
+
+function renderClips() {
+  const list = $("#clip-list");
+  if (!S.clips.length) {
+    list.replaceChildren(el("div", "list-note", "No clips yet. Mark a selection and export it."));
+    return;
+  }
+  list.replaceChildren(...S.clips.map((c) => {
+    const row = el("div", "clip-row" + (S.newClips.has(c.name) ? " new" : ""));
+    row.draggable = true;
+    row.dataset.name = c.name;
+    row.dataset.path = c.path;
+    row.title = `${c.name}\nDrag it into a folder to copy it there`;
+    const img = el("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.src = `/api/thumb?clip=${encodeURIComponent(c.name)}&t=${Math.min(1, (c.duration || 0) / 2).toFixed(2)}&w=96&v=${c.version}`;
+    const txt = el("span", "txt");
+    const len = c.duration ? `${c.duration < 60 ? c.duration.toFixed(1) + " s" : fmt(c.duration, 0)} · ` : "";
+    txt.append(el("b", null, c.label), el("span", "m", len + fmtSize(c.size)));
+    const show = el("button", "icon reveal");
+    show.title = "Show in folder";
+    show.innerHTML = FOLDER_SVG;
+    show.addEventListener("click", () => reveal("clip", c.name));
+    row.append(img, txt, show);
+    return row;
+  }));
+}
+
+// Dragging a clip hands over its link, which a file manager can drop as a copy
+// of the file, and its path as text. (Browsers on Linux can't hand other apps
+// the file itself: they block file:// links from pages and only Windows gets
+// download drags.)
+$("#clip-list").addEventListener("dragstart", (e) => {
+  const row = e.target.closest(".clip-row");
+  if (!row) return;
+  e.dataTransfer.effectAllowed = "copy";
+  e.dataTransfer.setData("text/uri-list", `${location.origin}/clip/${encodeURIComponent(row.dataset.name)}`);
+  e.dataTransfer.setData("text/plain", row.dataset.path);
+});
+
+// ----------------------------------------------------------------- storage
+async function loadStorage() {
+  let u;
+  try { u = await (await fetch("/api/storage")).json(); } catch (e) { return; }
+  const box = $("#storage");
+  box.classList.remove("hidden");
+  const gb = (b) => `${+(b / 1024 ** 3).toFixed(1)} GB`;
+  box.querySelector(".meter").classList.toggle("hidden", !u.cap);
+  if (u.cap) {
+    $("#storage-used").textContent = `${fmtSize(u.used)} of ${gb(u.cap)}`;
+    $("#storage-bar").style.width = Math.min(100, (u.used / u.cap) * 100) + "%";
+    $("#storage-note").textContent = `Oldest files are deleted past ${gb(u.cap)}`;
+  } else {
+    $("#storage-used").textContent = fmtSize(u.used);
+    $("#storage-note").textContent = "No size limit set";
+  }
+  box.classList.toggle("full", !!u.cap && u.used / u.cap >= 0.9);
+}
 
 async function reveal(kind, name) {
   const res = await postJson("/api/reveal", { kind, name });
@@ -884,10 +1120,57 @@ $("#modal-ok").addEventListener("click", async () => {
   await loadSessions();
 });
 
+// ------------------------------------------------------- volume and speed
+{
+  const saved = localStorage.getItem(VOLUME_KEY);
+  video.volume = saved !== null && Number.isFinite(Number(saved)) ? clamp(Number(saved), 0, 1) : 1;
+  video.muted = localStorage.getItem(MUTED_KEY) === "1";
+}
+function renderVolume() {
+  const silent = video.muted || video.volume === 0;
+  $("#mute").classList.toggle("muted", silent);
+  $("#mute").title = silent ? "Unmute (M)" : "Mute (M)";
+  $("#volume").value = video.volume;
+  $("#volume").style.opacity = video.muted ? ".45" : "";
+}
+function toggleMute() {
+  if (video.muted || video.volume === 0) {
+    video.muted = false;
+    if (video.volume === 0) video.volume = 0.5;
+  } else video.muted = true;
+}
+video.addEventListener("volumechange", () => {
+  localStorage.setItem(VOLUME_KEY, String(video.volume));
+  localStorage.setItem(MUTED_KEY, video.muted ? "1" : "0");
+  renderVolume();
+});
+$("#volume").addEventListener("input", () => { video.volume = Number($("#volume").value); video.muted = false; });
+$("#mute").addEventListener("click", toggleMute);
+renderVolume();
+
+function setRate(rate) {
+  // defaultPlaybackRate carries the speed over to the next session's video.
+  video.defaultPlaybackRate = video.playbackRate = rate;
+  for (const b of $("#speed").children) b.classList.toggle("on", Number(b.dataset.rate) === rate);
+}
+$("#speed").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setRate(Number(b.dataset.rate)); });
+setRate(1);
+
+// --------------------------------------------------------------- shortcuts
+function openKeys() { video.pause(); $("#keys").classList.remove("hidden"); $("#keys-close").focus(); }
+function closeKeys() { $("#keys").classList.add("hidden"); }
+$("#keys-open").addEventListener("click", openKeys);
+$("#keys-close").addEventListener("click", closeKeys);
+$("#keys").addEventListener("click", (e) => { if (e.target === $("#keys")) closeKeys(); });
+
 // ---------------------------------------------------------------- keyboard
 document.addEventListener("keydown", (e) => {
   if (!$("#modal").classList.contains("hidden")) {
     if (e.key === "Escape") closeModal();
+    return;
+  }
+  if (!$("#keys").classList.contains("hidden")) {
+    if (e.key === "Escape" || e.key === "?") { e.preventDefault(); closeKeys(); }
     return;
   }
   const tag = e.target.tagName;
@@ -908,6 +1191,8 @@ document.addEventListener("keydown", (e) => {
   else if (k === "f" || k === "F") fitSelection();
   else if (k === "=" || k === "+") zoomAroundFocus(0.5);
   else if (k === "-" || k === "_") zoomAroundFocus(2);
+  else if (k === "m" || k === "M") toggleMute();
+  else if (k === "?") openKeys();
   else return;
   e.preventDefault();
 });

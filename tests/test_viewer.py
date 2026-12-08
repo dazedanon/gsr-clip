@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -15,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from gsr_clip import viewer
+from gsr_clip import trim, viewer
 from gsr_clip.config import Config
 from gsr_clip.media import Media
 
@@ -74,6 +76,41 @@ def age(path: Path, seconds: float) -> None:
     os.utime(path, (t, t))
 
 
+# Stands in for ffmpeg: reports some progress, creates its output file, then
+# works until killed, or fails at once when FAKE_FFMPEG_FAIL is set.
+FAKE_FFMPEG = """#!/bin/sh
+for last; do :; done
+if [ -n "$FAKE_FFMPEG_FAIL" ]; then echo "boom: $FAKE_FFMPEG_FAIL" >&2; exit 1; fi
+echo $$ >> "$FAKE_FFMPEG_PIDS"
+: > "$last"
+echo "out_time_us=1000000"
+echo "progress=continue"
+exec sleep 30
+"""
+
+
+def fake_ffmpeg(folder: Path) -> dict[str, str]:
+    """Environment that runs FAKE_FFMPEG as ffmpeg (ffprobe stays real)."""
+    bin_dir = folder / "fakebin"
+    bin_dir.mkdir()
+    script = bin_dir / "ffmpeg"
+    script.write_text(FAKE_FFMPEG)
+    script.chmod(0o755)
+    return {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_FFMPEG_PIDS": str(folder / "ffmpeg.pids")}
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # A killed child of a still-running parent lingers as a zombie.
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
+    except OSError:
+        return False
+
+
 @unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg")
 class ViewerApiTest(unittest.TestCase):
     @classmethod
@@ -105,6 +142,7 @@ class ViewerApiTest(unittest.TestCase):
         self.thread.start()
 
     def tearDown(self) -> None:
+        self.server.library.close()
         self.server.shutdown()
         self.server.server_close()
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -138,6 +176,32 @@ class ViewerApiTest(unittest.TestCase):
         except urllib.error.HTTPError as err:
             with err:
                 return err.code, json.load(err)
+
+    def start_export(self, payload: dict) -> dict:
+        status, body = self.post("/api/export", payload)
+        self.assertEqual(status, 202, body)
+        self.assertEqual(body["state"], "running")
+        return body
+
+    def wait_export(self, job_id: str, until=lambda s: s["state"] != "running", timeout: float = 60) -> dict:
+        deadline = time.monotonic() + timeout
+        while True:
+            status, body, _ = self.get(f"/api/export?id={job_id}")
+            self.assertEqual(status, 200, body)
+            state = json.loads(body)
+            if until(state):
+                return state
+            self.assertLess(time.monotonic(), deadline, state)
+            time.sleep(0.05)
+
+    def export(self, payload: dict) -> Path:
+        """Export through the API, wait for it and return the finished clip."""
+        state = self.wait_export(self.start_export(payload)["id"])
+        self.assertEqual(state["state"], "done", state)
+        self.assertEqual(state["progress"], 1.0)
+        out = self.cfg.clips_path / state["name"]
+        self.assertEqual(state["size"], out.stat().st_size)
+        return out
 
     def sessions_by_name(self) -> dict[str, dict]:
         status, body, _ = self.get("/api/sessions")
@@ -258,12 +322,9 @@ class ViewerApiTest(unittest.TestCase):
 
     def test_lossless_export_matches_selection(self) -> None:
         self.add_session("A.mp4")
-        status, body = self.post("/api/trim", {"file": "A.mp4", "start": 1.5, "end": 3.5})
-        self.assertEqual(status, 200, body)
-        out = Path(body["output"])
+        out = self.export({"file": "A.mp4", "start": 1.5, "end": 3.5})
         self.assertEqual(out.parent, self.cfg.clips_path)
         self.assertAlmostEqual(probe_duration(out), 2.0, delta=0.05)
-        self.assertEqual(body["size"], out.stat().st_size)
 
     def test_lossless_export_holds_the_frames_the_trimmer_shows(self) -> None:
         # The page shows the frame whose 1/fps slot holds the time, so a clip
@@ -275,28 +336,104 @@ class ViewerApiTest(unittest.TestCase):
         frames = frame_md5s(src)
         self.assertEqual(len(set(frames)), len(frames))
         for start, end in [(1.0, 2.0), (1.01, 2.0), (1.0, 1.99)]:
-            status, body = self.post("/api/trim", {"file": "J.mp4", "start": start, "end": end})
-            self.assertEqual(status, 200, body)
-            self.assertEqual(frame_md5s(Path(body["output"])), frames[60:120], (start, end))
+            out = self.export({"file": "J.mp4", "start": start, "end": end})
+            self.assertEqual(frame_md5s(out), frames[60:120], (start, end))
 
     def test_export_clamps_to_the_recording_and_rejects_empty(self) -> None:
         self.add_session("A.mp4")
-        status, body = self.post("/api/trim", {"file": "A.mp4", "start": 4.0, "end": 999})
-        self.assertEqual(status, 200, body)
-        self.assertAlmostEqual(probe_duration(Path(body["output"])), 1.0, delta=0.1)
-        status, body = self.post("/api/trim", {"file": "A.mp4", "start": 3.0, "end": 3.0})
-        self.assertEqual(status, 500)
+        out = self.export({"file": "A.mp4", "start": 4.0, "end": 999})
+        self.assertAlmostEqual(probe_duration(out), 1.0, delta=0.1)
+        status, body = self.post("/api/export", {"file": "A.mp4", "start": 3.0, "end": 3.0})
+        self.assertEqual(status, 400)
         self.assertIn("empty", body["error"])
+        self.assertEqual(self.post("/api/export", {"file": "nope.mp4", "start": 0, "end": 1})[0], 404)
         # The page lets a selection shrink to one frame; that frame exports.
-        status, body = self.post("/api/trim", {"file": "A.mp4", "start": 3.0, "end": 3.0 + 1 / 30})
-        self.assertEqual(status, 200, body)
-        self.assertEqual(len(frame_md5s(Path(body["output"]))), 1)
+        out = self.export({"file": "A.mp4", "start": 3.0, "end": 3.0 + 1 / 30})
+        self.assertEqual(len(frame_md5s(out)), 1)
 
     def test_size_capped_export_fits_the_cap(self) -> None:
         self.add_session("A.mp4")
-        status, body = self.post("/api/trim", {"file": "A.mp4", "start": 0, "end": 5, "target_mb": 0.5})
-        self.assertEqual(status, 200, body)
-        self.assertLessEqual(body["size"], 0.5 * 1024 * 1024)
+        out = self.export({"file": "A.mp4", "start": 0, "end": 5, "target_mb": 0.5})
+        self.assertLessEqual(out.stat().st_size, 0.5 * 1024 * 1024)
+        self.assertTrue(out.name.endswith("_0-5mb.mp4"), out.name)
+
+    def test_export_reports_progress_and_cancel_leaves_nothing(self) -> None:
+        self.add_session("A.mp4")
+        with patch.dict(os.environ, fake_ffmpeg(self.tmp)):
+            job = self.start_export({"file": "A.mp4", "start": 0, "end": 2, "target_mb": 8})
+            # Two at once with the same selection never share a name.
+            other = self.start_export({"file": "A.mp4", "start": 0, "end": 2, "target_mb": 8})
+            self.assertNotEqual(job["name"], other["name"])
+            state = self.wait_export(job["id"], until=lambda s: s["progress"] > 0)
+            self.assertEqual(state["state"], "running")
+            self.assertAlmostEqual(state["progress"], 0.5, delta=0.02)
+            for j in (job, other):
+                self.assertEqual(self.post("/api/cancel", {"id": j["id"]})[0], 200)
+                self.assertEqual(self.wait_export(j["id"])["state"], "cancelled")
+        pids = [int(p) for p in (self.tmp / "ffmpeg.pids").read_text().split()]
+        self.assertEqual(len(pids), 2)
+        self.assertFalse(any(pid_alive(p) for p in pids))
+        self.assertEqual(list(self.cfg.clips_path.iterdir()), [])
+        self.assertEqual(self.post("/api/cancel", {"id": "nope"})[0], 404)
+        self.assertEqual(self.get("/api/export?id=nope")[0], 404)
+
+    def test_failed_export_reports_ffmpeg_error_and_leaves_nothing(self) -> None:
+        self.add_session("A.mp4")
+        with patch.dict(os.environ, {**fake_ffmpeg(self.tmp), "FAKE_FFMPEG_FAIL": "disk full"}):
+            state = self.wait_export(self.start_export({"file": "A.mp4", "start": 0, "end": 2})["id"])
+        self.assertEqual(state["state"], "failed")
+        self.assertIn("boom: disk full", state["error"])
+        self.assertEqual(list(self.cfg.clips_path.iterdir()), [])
+
+    def test_stale_part_files_are_removed(self) -> None:
+        clips = self.cfg.clips_path
+        clips.mkdir(parents=True, exist_ok=True)
+        stale, fresh, clip = clips / ".A_x.mp4.part", clips / ".A_y.mp4.part", clips / "A_z.mp4"
+        for p in (stale, fresh, clip):
+            p.write_bytes(b"x")
+        age(stale, 3600)
+        age(clip, 3600)
+        trim.remove_stale_parts(clips)
+        self.assertEqual(sorted(p.name for p in clips.iterdir()), sorted([fresh.name, clip.name]))
+
+    def test_clips_are_listed_served_and_thumbnailed(self) -> None:
+        self.add_session("A.mp4")
+        self.add_session("AB.mp4")
+        first = self.export({"file": "A.mp4", "start": 0, "end": 1, "label": "h1"})
+        age(first, 60)
+        second = self.export({"file": "A.mp4", "start": 1, "end": 3})
+        self.export({"file": "AB.mp4", "start": 0, "end": 1})
+        (self.cfg.clips_path / f".{second.name}-2.part").write_bytes(b"x")
+        status, body, _ = self.get("/api/clips?file=A.mp4")
+        self.assertEqual(status, 200)
+        clips = json.loads(body)
+        self.assertEqual([c["name"] for c in clips], [second.name, first.name])
+        self.assertEqual(clips[1]["label"], "h1")
+        self.assertEqual(clips[0]["label"], "0m01s-0m03s")
+        self.assertAlmostEqual(clips[0]["duration"], 2.0, delta=0.1)
+        self.assertEqual(clips[0]["size"], second.stat().st_size)
+        self.assertEqual(clips[0]["path"], str(second))
+        self.assertEqual(self.get("/api/clips?file=nope.mp4")[0], 404)
+
+        status, data, headers = self.get(f"/clip/{second.name}")
+        self.assertEqual((status, headers["Content-Type"]), (200, "video/mp4"))
+        self.assertEqual(data, second.read_bytes())
+        status, data, _ = self.get_range(f"/clip/{second.name}", "bytes=0-9")
+        self.assertEqual((status, data), (206, second.read_bytes()[:10]))
+        for bad in ("../sessions/A.mp4", f".{second.name}-2.part"):
+            self.assertEqual(self.get(f"/clip/{bad}")[0], 404, bad)
+
+        status, data, headers = self.get(f"/api/thumb?clip={second.name}&t=0.5&w=96")
+        self.assertEqual((status, headers["Content-Type"]), (200, "image/jpeg"))
+        self.assertTrue(data.startswith(b"\xff\xd8"))
+
+    def test_storage_reports_usage_and_cap(self) -> None:
+        a = self.add_session("A.mp4")
+        clip = self.export({"file": "A.mp4", "start": 0, "end": 1})
+        self.cfg.storage.max_size_gb = 2
+        status, body, _ = self.get("/api/storage")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"used": a.stat().st_size + clip.stat().st_size, "cap": 2 * 1024 ** 3})
 
     def test_delete_only_takes_recordings(self) -> None:
         self.add_session("A.mp4", sidecar={"highlights": []})
@@ -331,10 +468,10 @@ class ViewerApiTest(unittest.TestCase):
 
     def test_reveal_only_opens_files_in_its_folders(self) -> None:
         self.add_session("A.mp4")
-        _, body = self.post("/api/trim", {"file": "A.mp4", "start": 0, "end": 2})
+        clip = self.export({"file": "A.mp4", "start": 0, "end": 2})
         with patch.object(viewer, "_show_in_file_manager", return_value=True) as show:
-            self.assertEqual(self.post("/api/reveal", {"kind": "clip", "name": body["name"]})[0], 200)
-            show.assert_called_once_with(Path(body["output"]).resolve())
+            self.assertEqual(self.post("/api/reveal", {"kind": "clip", "name": clip.name})[0], 200)
+            show.assert_called_once_with(clip.resolve())
             self.assertEqual(self.post("/api/reveal", {"kind": "clip", "name": "../sessions/A.mp4"})[0], 400)
             self.assertEqual(self.post("/api/reveal", {"kind": "other", "name": "A.mp4"})[0], 400)
             self.assertEqual(show.call_count, 1)
@@ -385,6 +522,53 @@ class ViewerLaunchTest(unittest.TestCase):
         t.join(timeout=10)
         self.assertFalse(t.is_alive())
         self.assertEqual(result, [0])
+
+    def test_sigterm_stops_running_exports(self) -> None:
+        # The tray app stops the viewer with SIGTERM; an export's ffmpeg must
+        # not outlive it or leave its partial file behind.
+        sessions = self.tmp / "sessions"
+        sessions.mkdir()
+        make_video(sessions / "A.mp4", 2.0)
+        age(sessions / "A.mp4", 3600)
+        config = self.tmp / "config.toml"
+        config.write_text(
+            f'[paths]\nsessions = "{sessions}"\nreplays = "{self.tmp / "replays"}"\n'
+            f'[recording]\nportal_token = "{self.tmp / "state" / "portal.token"}"\n'
+        )
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        env = {**os.environ, **fake_ffmpeg(self.tmp), "XDG_CACHE_HOME": str(self.tmp / "cache")}
+        code = (
+            "import sys; from pathlib import Path; from gsr_clip import viewer; "
+            "from gsr_clip.config import load_config; "
+            f"sys.exit(viewer.serve(load_config(Path({str(config)!r})), port={port}, open_browser=False))"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", code], env=env, cwd=Path(__file__).parent.parent,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.kill)
+        base = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 15
+        while not viewer._running_viewer(base + "/"):
+            self.assertLess(time.monotonic(), deadline, "viewer never came up")
+            time.sleep(0.1)
+        req = urllib.request.Request(
+            base + "/api/export", data=json.dumps({"file": "A.mp4", "start": 0, "end": 1}).encode(), method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            job = json.load(resp)
+        pids = self.tmp / "ffmpeg.pids"
+        while not pids.exists() or not pids.read_text().strip():
+            self.assertLess(time.monotonic(), deadline, "ffmpeg never started")
+            time.sleep(0.05)
+        ffmpeg_pid = int(pids.read_text().split()[0])
+        self.addCleanup(lambda: pid_alive(ffmpeg_pid) and os.kill(ffmpeg_pid, signal.SIGKILL))
+        self.assertTrue(pid_alive(ffmpeg_pid))
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(timeout=15), 0)
+        self.assertFalse(pid_alive(ffmpeg_pid))
+        clips = self.tmp / "clips"
+        self.assertEqual(list(clips.iterdir()), [], job)
 
 
 if __name__ == "__main__":

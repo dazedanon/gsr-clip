@@ -125,23 +125,31 @@ by default; set `GSR_CLIP_GUI=0` to skip).
 ### Highlight viewer
 
 `gsr-clip viewer` (or **Open Trimmer**) starts a small localhost web app (no extra deps) and opens it in your browser.
-It lists your sessions by game with their start time and length, and exports clips to `~/Videos/GSRClip/clips/`.
+The left sidebar lists your sessions by game, each with a thumbnail, its start time and length, above a meter of how much space recordings and clips take against `storage.max_size_gb`.
+Clips are exported to `~/Videos/GSRClip/clips/`.
 
 The timeline has two parts, so long sessions stay easy to trim:
 
 - **Whole session** strip on top: a filmstrip and an audio loudness track, so loud moments stand out, with a thumbnail preview wherever you hover.
   Click or drag to jump there.
+  Highlights too close together to tell apart share one numbered marker; click it to zoom in on them.
 - **Zoomed track** below: scroll to zoom from minutes down to a couple of seconds (single frames), drag empty space to pan, and drag the blue **In/Out handles**.
   The video shows the exact frame while you drag.
 
-To cut a clip:
+Under the video sit the playback controls, a volume slider (`m` mutes; both are remembered) and the playback speed (½× to 4×, also used by Preview).
+`?` lists every keyboard shortcut.
 
-- press `i` / `o` (or the **In** / **Out** buttons) at the playhead; a new selection starts 30 s long
-- or type a time like `1:02:03.5` into the In / Out boxes
-- or click a highlight marker to select the reaction window around the press (`trim.highlight_pre` / `trim.highlight_post`)
-- fine-tune with `,` / `.` (one frame), `←` / `→` (1 s), `Shift+←` / `Shift+→` (10 s), and `[` / `]` to jump to In / Out
-- `p` plays the selection and `e` exports it: leave **Max size** blank for a lossless copy, or enter MB (for example `10` for Discord) to re-encode under that size
-- after an export, **Show in folder** opens your file manager on the clip
+The panel on the right holds the rest:
+
+- **Selection**: press `i` / `o` (or the **In** / **Out** buttons) at the playhead, where a new selection starts 30 s long, or type a time like `1:02:03.5` into the boxes.
+  Fine-tune with `,` / `.` (one frame), `←` / `→` (1 s), `Shift+←` / `Shift+→` (10 s), and `[` / `]` to jump to In / Out; `p` previews the selection.
+- **Highlights**: click one to select the reaction window around the press (`trim.highlight_pre` / `trim.highlight_post`).
+- **Export**: **Original** copies the frames losslessly, while 10, 25 or 50 MB (or a custom size) re-encode the clip to fit, for example under Discord's upload limit.
+  The choice is remembered.
+  `e` exports; a progress bar shows how far it got and **Cancel** stops it without leaving a partial file.
+- **Clips from this session**: every clip exported from it, newest first, with **Show in folder** to open your file manager on it.
+  Drag a clip into a folder to copy it there.
+  A browser can't hand the file itself to other apps on Linux, so to post a clip in Discord, use **Show in folder** and drag it from there.
 
 **Delete session…** removes a recording you are done with, after a confirmation; exported clips are kept.
 The session being recorded right now is listed but opens only once the game has closed.
@@ -206,7 +214,7 @@ gsr_clip/
   hotkeys.py      evdev keyboard single/double tap
   gamepad.py      guide+LT combo
   highlights.py   sidecar JSON
-  trim.py         lossless stream-copy + target-size re-encode (share presets)
+  trim.py         clip export: lossless copy or size-capped re-encode, with progress/cancel
   storage.py      size-cap enforcement (oldest-first auto-delete)
   media.py        recording length, thumbnails and loudness (ffmpeg, cached)
   viewer.py       localhost web viewer/trimmer (range-capable video server)

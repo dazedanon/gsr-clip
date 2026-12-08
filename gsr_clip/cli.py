@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .config import load_config
 from .highlights import load_sidecar, sidecar_path_for
-from .trim import trim_clip
+from .trim import export_clip
 
 
 def _send(cmd: dict, timeout: float = 5.0, sock_path: Path | None = None) -> dict:
@@ -46,7 +46,7 @@ def _print_result(resp: dict) -> int:
 
 # --------------------------------------------------------------------- trim
 def _ffmpeg_trim(src: Path, start: float, end: float, out: Path) -> int:
-    ok, msg = trim_clip(src, start, end, out)
+    ok, msg = export_clip(src, start, end, out)
     if ok:
         print(f"exported: {msg}")
         return 0
