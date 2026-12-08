@@ -16,7 +16,9 @@ def trim_clip(src: Path, start: float, end: float, out: Path) -> tuple[bool, str
     if shutil.which("ffmpeg") is None:
         return False, "ffmpeg not found"
     start = max(0.0, start)
-    duration = max(0.1, end - start)
+    duration = end - start
+    if duration <= 0:
+        return False, "the selection is empty"
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         "ffmpeg", "-y",
@@ -50,10 +52,12 @@ def transcode_clip(
     if shutil.which("ffmpeg") is None:
         return False, "ffmpeg not found"
     start = max(0.0, start)
-    duration = max(0.1, end - start)
+    duration = end - start
+    if duration <= 0:
+        return False, "the selection is empty"
     # 4% container/overhead headroom so we stay under the cap.
     target_bits = target_mb * 8 * 1024 * 1024 * 0.96
-    total_kbps = target_bits / duration / 1000.0
+    total_kbps = target_bits / max(duration, 0.1) / 1000.0
     video_kbps = int(max(200, total_kbps - audio_kbps))
     height = 720 if video_kbps < 2500 else 1080
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -287,6 +287,10 @@ class ViewerApiTest(unittest.TestCase):
         status, body = self.post("/api/trim", {"file": "A.mp4", "start": 3.0, "end": 3.0})
         self.assertEqual(status, 500)
         self.assertIn("empty", body["error"])
+        # The page lets a selection shrink to one frame; that frame exports.
+        status, body = self.post("/api/trim", {"file": "A.mp4", "start": 3.0, "end": 3.0 + 1 / 30})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(len(frame_md5s(Path(body["output"]))), 1)
 
     def test_size_capped_export_fits_the_cap(self) -> None:
         self.add_session("A.mp4")

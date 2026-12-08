@@ -156,7 +156,7 @@ class Library:
         start = max(0.0, start)
         if probe:
             end = min(end, probe.duration)
-        if end - start < 0.05:
+        if end <= start:  # any longer selection holds at least the frame shown at In
             return False, "the selection is empty"
         label = label or f"{_clock(start)}-{_clock(end)}"
         safe_label = re.sub(r"[^A-Za-z0-9_-]+", "-", str(label)).strip("-") or "clip"
