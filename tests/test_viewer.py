@@ -187,6 +187,26 @@ class ViewerApiTest(unittest.TestCase):
         self.assertIsNone(rec["duration"])
         self.assertEqual(rec["start"], datetime(2026, 12, 7, 17, 33, 36).timestamp())
 
+    def get_range(self, route: str, rng: str) -> tuple[int, bytes, dict]:
+        req = urllib.request.Request(self.base + route, headers={"Range": rng})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.status, resp.read(), dict(resp.headers)
+        except urllib.error.HTTPError as err:
+            with err:
+                return err.code, err.read(), dict(err.headers)
+
+    def test_video_serves_byte_ranges(self) -> None:
+        data = self.add_session("A.mp4").read_bytes()
+        size = len(data)
+        status, body, headers = self.get_range("/video/A.mp4", "bytes=0-99")
+        self.assertEqual((status, body, headers["Content-Range"]), (206, data[:100], f"bytes 0-99/{size}"))
+        status, body, headers = self.get_range("/video/A.mp4", "bytes=100-")
+        self.assertEqual((status, body), (206, data[100:]))
+        status, body, headers = self.get_range("/video/A.mp4", "bytes=-500")
+        self.assertEqual((status, body, headers["Content-Range"]), (206, data[-500:], f"bytes {size - 500}-{size - 1}/{size}"))
+        self.assertEqual(self.get_range("/video/A.mp4", f"bytes={size}-")[0], 416)
+
     def test_thumbnail_is_a_jpeg_and_names_cannot_escape(self) -> None:
         self.add_session("A.mp4")
         status, body, headers = self.get("/api/thumb?file=A.mp4&t=2.5&w=160")

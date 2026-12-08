@@ -367,11 +367,13 @@ class Handler(BaseHTTPRequestHandler):
         status = 200
         if rng:
             m = RANGE_RE.search(rng)
-            if m:
+            if m and (m.group(1) or m.group(2)):
                 if m.group(1):
                     start = int(m.group(1))
-                if m.group(2):
-                    end = int(m.group(2))
+                    if m.group(2):
+                        end = int(m.group(2))
+                else:  # "bytes=-N": the last N bytes
+                    start = max(0, size - int(m.group(2)))
                 end = min(end, size - 1)
                 status = 206
         if start > end:
