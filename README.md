@@ -17,7 +17,8 @@ See [`PLAN.md`](PLAN.md) for the full design.
 - **Highlight bookmarks** — tap during a session to drop timestamps into a JSON
   sidecar next to the video.
 - **Single encoder** — refuses to start if another GSR (e.g. Vice) is running.
-- **Trim** — `gsr-clip trim` cuts highlights out with ffmpeg (`-c copy`).
+- **Trimmer** - a browser trimmer with a zoomable timeline, hover previews and a loudness track, for frame-accurate clips out of multi-hour sessions.
+  `gsr-clip trim` cuts from the command line.
 - **Desktop GUI** — `gsr-clip-gui` (PySide6): status, service controls, one-click
   trimmer, and a settings editor for `config.toml`.
 
@@ -106,7 +107,7 @@ gsr-clip prune                        # delete oldest recordings to fit the cap
 `gui` extra, and added to your app launcher as **gsr-clip**):
 
 - live daemon status + **Start / Stop / Restart** the service
-- **Open Trimmer** — launches the highlight viewer and opens it in your browser
+- **Open Trimmer** - launches the highlight viewer and opens it in your browser (the launcher also has an **Open Trimmer** right-click action)
 - tabbed editor for every config option (Recording / Sessions / Storage / Trim /
   Input / Notifications); **Save** writes `~/.config/gsr-clip/config.toml` and
   offers to restart the daemon to apply changes
@@ -123,14 +124,29 @@ by default; set `GSR_CLIP_GUI=0` to skip).
 
 ### Highlight viewer
 
-`gsr-clip viewer` launches a small localhost web app (no extra deps) that lists
-your sessions, plays each video with highlight markers on the timeline, and
-exports lossless clips (ffmpeg `-c copy`) to `~/Videos/GSRClip/clips/`:
+`gsr-clip viewer` (or **Open Trimmer**) starts a small localhost web app (no extra deps) and opens it in your browser.
+It lists your sessions by game with their start time and length, and exports clips to `~/Videos/GSRClip/clips/`.
 
-- click a marker to snap the selection to the **10s before** the press (the reaction window)
-- drag the **In/Out handles** on the timeline — the video scrubs to that frame live so you can see exactly where to cut
-- set In/Out from the playhead with keys `i` / `o`, export with `e`
-- leave **Max size (MB)** blank for a lossless export, or enter a target (e.g. `25`, `450`) to re-encode before **Export clip**
+The timeline has two parts, so long sessions stay easy to trim:
+
+- **Whole session** strip on top: a filmstrip and an audio loudness track, so loud moments stand out, with a thumbnail preview wherever you hover.
+  Click or drag to jump there.
+- **Zoomed track** below: scroll to zoom from minutes down to a couple of seconds (single frames), drag empty space to pan, and drag the blue **In/Out handles**.
+  The video shows the exact frame while you drag.
+
+To cut a clip:
+
+- press `i` / `o` (or the **In** / **Out** buttons) at the playhead; a new selection starts 30 s long
+- or type a time like `1:02:03.5` into the In / Out boxes
+- or click a highlight marker to select the reaction window around the press (`trim.highlight_pre` / `trim.highlight_post`)
+- fine-tune with `,` / `.` (one frame), `←` / `→` (1 s), `Shift+←` / `Shift+→` (10 s), and `[` / `]` to jump to In / Out
+- `p` plays the selection and `e` exports it: leave **Max size** blank for a lossless copy, or enter MB (for example `10` for Discord) to re-encode under that size
+- after an export, **Show in folder** opens your file manager on the clip
+
+**Delete session…** removes a recording you are done with, after a confirmation; exported clips are kept.
+The session being recorded right now is listed but opens only once the game has closed.
+Thumbnails and loudness are computed on demand and cached in `~/.cache/gsr-clip/`.
+The viewer exits by itself about 10 minutes after its last browser tab closes.
 
 ### Storage cap
 
@@ -192,6 +208,7 @@ gsr_clip/
   highlights.py   sidecar JSON
   trim.py         lossless stream-copy + target-size re-encode (share presets)
   storage.py      size-cap enforcement (oldest-first auto-delete)
+  media.py        recording length, thumbnails and loudness (ffmpeg, cached)
   viewer.py       localhost web viewer/trimmer (range-capable video server)
   web/            viewer UI (index.html, app.js, style.css)
   gui.py          PySide6 desktop app (status, controls, settings editor)

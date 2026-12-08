@@ -17,9 +17,8 @@ from .highlights import load_sidecar, sidecar_path_for
 from .trim import trim_clip
 
 
-def _send(cmd: dict, timeout: float = 5.0) -> dict:
-    cfg = load_config()
-    sock_path = cfg.socket_path
+def _send(cmd: dict, timeout: float = 5.0, sock_path: Path | None = None) -> dict:
+    sock_path = sock_path or load_config().socket_path
     if not sock_path.exists():
         return {"ok": False, "error": f"daemon not running (no socket at {sock_path})"}
     try:
@@ -114,8 +113,7 @@ def cmd_start(_: argparse.Namespace) -> int:
 def cmd_viewer(args: argparse.Namespace) -> int:
     from . import viewer
 
-    viewer.serve(port=args.port, open_browser=not args.no_open)
-    return 0
+    return viewer.serve(port=args.port, open_browser=not args.no_open)
 
 
 def cmd_prune(args: argparse.Namespace) -> int:

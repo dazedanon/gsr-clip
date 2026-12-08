@@ -9,3 +9,8 @@ Terminal=false
 Categories=AudioVideo;Recorder;
 Keywords=clip;record;replay;highlight;steam;gpu-screen-recorder;
 StartupNotify=true
+Actions=trimmer;
+
+[Desktop Action trimmer]
+Name=Open Trimmer
+Exec=gsr-clip viewer

@@ -70,7 +70,8 @@ if [ "$WITH_GUI" = "1" ]; then
     cp "$PROJECT_DIR/gsr_clip/assets/icon.svg" "$ICON_DIR/gsr-clip.svg"
     gtk-update-icon-cache -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
     info "Installing desktop launcher"
-    sed "s#^Exec=gsr-clip-gui#Exec=$VENV/bin/gsr-clip-gui#" \
+    sed -e "s#^Exec=gsr-clip-gui#Exec=$VENV/bin/gsr-clip-gui#" \
+        -e "s#^Exec=gsr-clip viewer#Exec=$VENV/bin/gsr-clip viewer#" \
         "$PROJECT_DIR/packaging/gsr-clip.desktop" > "$APP_DIR/gsr-clip.desktop"
     update-desktop-database "$APP_DIR" 2>/dev/null || true
 fi
