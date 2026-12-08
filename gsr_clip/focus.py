@@ -7,11 +7,13 @@ therefore unusable for automation).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import shutil
 import subprocess
+import zlib
 from pathlib import Path
 
 from . import steam_gate
@@ -20,6 +22,13 @@ log = logging.getLogger("gsr-clip.focus")
 
 KDOTOOL = "kdotool"
 _NAME_SANITIZE = re.compile(r"[^A-Za-z0-9]+")
+# Faugus Launcher runs games with SteamAppId "faugus" + crc32(its game id).
+_FAUGUS_APPID = re.compile(r"^(?:umu-)?faugus([0-9a-f]{8})$")
+_DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"))
+FAUGUS_GAME_LISTS = [
+    _DATA_HOME / "faugus-launcher" / "games.json",
+    Path(os.path.expanduser("~/.var/app/io.github.Faugus.faugus-launcher/data/faugus-launcher/games.json")),
+]
 
 
 def kdotool_available() -> bool:
@@ -114,12 +123,102 @@ def steam_name_for_appid(appid: str) -> str | None:
     return None
 
 
+def name_for_appid(appid: str | None) -> str | None:
+    """The game's name as its launcher knows it, from the id in SteamAppId.
+
+    Covers Steam games (app manifest), non-Steam games added to Steam (the
+    shortcut's name) and Faugus Launcher games (the title set there). None when
+    no launcher knows the id.
+    """
+    if not appid:
+        return None
+    m = _FAUGUS_APPID.match(appid)
+    if m:
+        return _faugus_title(m.group(1))
+    if appid.isdigit():
+        return steam_name_for_appid(appid) or _steam_shortcut_name(int(appid))
+    return None
+
+
+def _steam_shortcut_name(appid: int) -> str | None:
+    seen: set[str] = set()
+    for base in steam_gate.STEAM_DIRS:
+        for vdf in sorted(base.glob("userdata/*/config/shortcuts.vdf")):
+            real = os.path.realpath(vdf)
+            if real in seen:
+                continue
+            seen.add(real)
+            try:
+                shortcuts = _read_binary_vdf(vdf.read_bytes()).get("shortcuts", {})
+            except (OSError, ValueError, IndexError):
+                log.debug("unreadable %s", vdf, exc_info=True)
+                continue
+            for entry in shortcuts.values() if isinstance(shortcuts, dict) else []:
+                fields = {str(k).lower(): v for k, v in entry.items()} if isinstance(entry, dict) else {}
+                if fields.get("appid") == appid and fields.get("appname"):
+                    return str(fields["appname"])
+    return None
+
+
+def _read_binary_vdf(data: bytes) -> dict:
+    """Parse Steam's binary KeyValues (shortcuts.vdf) into nested dicts."""
+    pos = 0
+
+    def text() -> str:
+        nonlocal pos
+        end = data.index(b"\x00", pos)
+        value = data[pos:end].decode("utf-8", "replace")
+        pos = end + 1
+        return value
+
+    def number(size: int) -> int:
+        nonlocal pos
+        value = int.from_bytes(data[pos:pos + size], "little")
+        pos += size
+        return value
+
+    def table() -> dict:
+        nonlocal pos
+        out: dict = {}
+        while pos < len(data):
+            kind = data[pos]
+            pos += 1
+            if kind in (0x08, 0x0B):
+                return out
+            key = text()
+            if kind == 0x00:
+                out[key] = table()
+            elif kind == 0x01:
+                out[key] = text()
+            elif kind in (0x02, 0x03, 0x04, 0x06):
+                out[key] = number(4)
+            elif kind in (0x07, 0x0A):
+                out[key] = number(8)
+            else:
+                raise ValueError(f"unknown binary VDF type {kind:#x}")
+        return out
+
+    return table()
+
+
+def _faugus_title(crc: str) -> str | None:
+    for path in FAUGUS_GAME_LISTS:
+        try:
+            games = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        for game in games if isinstance(games, list) else []:
+            gameid = game.get("gameid") if isinstance(game, dict) else None
+            if isinstance(gameid, str) and f"{zlib.crc32(gameid.encode()):08x}" == crc:
+                return game.get("title") or gameid
+    return None
+
+
 def resolve_game_name(pid: int | None, appid: str | None) -> str:
-    """Best-effort human game name: Steam manifest > window title > class > comm."""
-    if appid:
-        name = steam_name_for_appid(appid)
-        if name:
-            return sanitize_name(name)
+    """Best-effort game name: launcher's name for the app id > window title > class > comm."""
+    name = name_for_appid(appid)
+    if name:
+        return sanitize_name(name)
     title = get_active_window_title()
     if title:
         return sanitize_name(title)

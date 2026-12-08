@@ -13,6 +13,7 @@ so launching it from the desktop never leaves a server behind.
 from __future__ import annotations
 
 import errno
+import functools
 import json
 import logging
 import math
@@ -29,7 +30,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import storage
+from . import focus, storage
 from .cli import _send
 from .config import Config, load_config
 from .highlights import load_sidecar, sidecar_path_for
@@ -97,18 +98,19 @@ class Library:
                 [p for p, _ in files],
                 pool.map(lambda f: None if f[0] in recording else self.media.probe(f[0]), files),
             ))
-        live_game = self._live_game() if recording else None
+        live = self._live_session() if recording else {}
         out = []
         for mp4, st in files:
             sidecar = _read_sidecar(mp4)
-            if mp4 in recording and live_game:
-                sidecar.setdefault("game", live_game)
+            if mp4 in recording:
+                for key, value in live.items():
+                    sidecar.setdefault(key, value)
             probe = probes[mp4]
             duration = probe.duration if probe else None
             state = "recording" if mp4 in recording else ("ready" if probe else "broken")
             out.append({
                 "name": mp4.name,
-                "game": sidecar.get("game") or _game_from_name(mp4.stem),
+                "game": _display_game(sidecar, mp4.stem),
                 "size": st.st_size,
                 "mtime": st.st_mtime,
                 "start": _start_time(mp4, sidecar, duration, st.st_mtime),
@@ -120,12 +122,13 @@ class Library:
             })
         return out
 
-    def _live_game(self) -> str | None:
-        """The game the daemon is recording now (the file has GSR's name until it ends)."""
+    def _live_session(self) -> dict:
+        """Game and app id of the session the daemon is recording now (the file
+        keeps GSR's own name until it ends)."""
         status = _send({"cmd": "status"}, timeout=1.0, sock_path=self.cfg.socket_path).get("status")
         if isinstance(status, dict) and status.get("session_active"):
-            return status.get("game") or None
-        return None
+            return {k: status[k] for k in ("game", "appid") if status.get(k)}
+        return {}
 
     # ------------------------------------------------------------ actions
     def delete(self, name: str) -> tuple[bool, str]:
@@ -213,6 +216,29 @@ def _read_sidecar(video: Path) -> dict:
 
 def _game_from_name(stem: str) -> str:
     return _NAME_TIME_RE.sub("", stem) or stem
+
+
+def _display_game(sidecar: dict, stem: str) -> str:
+    """The name to show and group a session under.
+
+    The launcher's own name for the session's app id wins, since the name
+    recorded at the start often comes from a launcher or console window. Else
+    the recorded name, with the dashes that stand in for spaces undone.
+    """
+    name = _launcher_name(str(sidecar.get("appid") or ""))
+    if name:
+        return name
+    game = sidecar.get("game")
+    if not (isinstance(game, str) and game):
+        if stem.startswith("Video_"):
+            return "Unknown game"  # GSR's own name: the daemon never finished it
+        game = _game_from_name(stem)
+    return game.replace("-", " ")
+
+
+@functools.lru_cache(maxsize=128)
+def _launcher_name(appid: str) -> str | None:
+    return focus.name_for_appid(appid) if appid else None
 
 
 def _start_time(path: Path, sidecar: dict, duration: float | None, mtime: float) -> float:

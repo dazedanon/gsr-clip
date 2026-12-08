@@ -157,8 +157,15 @@ class ViewerApiTest(unittest.TestCase):
         age(broken, 3600)
         self.add_session("Video_2026-12-07_17-33-36.mp4", old=False)
 
-        live = {"ok": True, "status": {"session_active": True, "game": "Live-Game"}}
-        with patch.object(viewer, "_send", return_value=live) as send:
+        self.add_session("Video_2026-12-06_18-33-52.mp4")  # a session the daemon never finished
+        self.add_session("Shortcut-Launcher_2026-12-02_08-00-00.mp4", sidecar={"game": "Shortcut-Launcher", "appid": "3055475161"})
+
+        live = {"ok": True, "status": {"session_active": True, "game": "Live-Game", "appid": "faugus285a2607"}}
+        names = {"3055475161": "Longshot", "faugus285a2607": "GTA VI (larp)"}
+        viewer._launcher_name.cache_clear()
+        self.addCleanup(viewer._launcher_name.cache_clear)
+        with patch.object(viewer.focus, "name_for_appid", side_effect=names.get), \
+                patch.object(viewer, "_send", return_value=live) as send:
             s = self.sessions_by_name()
         self.assertEqual(send.call_args.kwargs["sock_path"], self.cfg.socket_path)
         game = s["Game_2026-12-01_10-00-00.mp4"]
@@ -169,11 +176,14 @@ class ViewerApiTest(unittest.TestCase):
         self.assertEqual(game["fps"], 30.0)
         other = s["Other_2026-11-02_09-30-15.mp4"]
         self.assertEqual(other["game"], "Other")
+        self.assertEqual(game["game"], "Game")
         self.assertEqual(other["start"], datetime(2026, 11, 2, 9, 30, 15).timestamp())
         self.assertEqual(s["broken.mp4"]["state"], "broken")
         self.assertIsNone(s["broken.mp4"]["duration"])
         rec = s["Video_2026-12-07_17-33-36.mp4"]
-        self.assertEqual((rec["state"], rec["game"]), ("recording", "Live-Game"))
+        self.assertEqual((rec["state"], rec["game"]), ("recording", "GTA VI (larp)"))
+        self.assertEqual(s["Shortcut-Launcher_2026-12-02_08-00-00.mp4"]["game"], "Longshot")
+        self.assertEqual(s["Video_2026-12-06_18-33-52.mp4"]["game"], "Unknown game")
         self.assertIsNone(rec["duration"])
         self.assertEqual(rec["start"], datetime(2026, 12, 7, 17, 33, 36).timestamp())
 
